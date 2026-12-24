@@ -44,6 +44,7 @@ mod skin;
 #[cfg(test)]
 mod smoke;
 mod spotify;
+mod themes;
 mod tray;
 mod ui_kit;
 mod updater;
@@ -106,6 +107,7 @@ struct Rustify {
     stored_graphics: Graphics,
     stored_reduce: bool,
     stored_skin: Option<Skin>,
+    stored_theme: String,
     mini: mini::MiniWindow,
 }
 /// The smallest window the layout is made for, in points.
@@ -446,6 +448,7 @@ impl Rustify {
     fn apply_skin(&self, ctx: &mut Context) {
         let skin = self.skin().unwrap_or_default();
         css::set_skin(skin);
+        css::set_preset(self.desk.as_ref().map_or(&self.stored_theme, |d| &d.extra.theme));
         Look::of(skin).apply(ctx);
         self.stored_graphics.apply(ctx, false, self.stored_reduce)
     }
@@ -658,6 +661,7 @@ impl App for Rustify {
                     self.stored_graphics = d.extra.graphics;
                     self.stored_reduce = d.extra.reduce;
                     self.stored_skin = d.extra.skin;
+                    self.stored_theme = d.extra.theme.clone();
                     d.extra.local_recent.clear();
                     d.extra.hidden_recent.clear();
                     d.shutdown(ctx);
@@ -676,6 +680,7 @@ impl App for Rustify {
                 self.stored_graphics = d.extra.graphics;
                 self.stored_reduce = d.extra.reduce;
                 self.stored_skin = d.extra.skin;
+                self.stored_theme = d.extra.theme.clone();
                 d.shutdown(ctx);
                 self.desk = None;
                 self.connect(false);
@@ -793,6 +798,7 @@ fn run_app() -> Result<(), String> {
         stored_graphics: stored.as_ref().map_or(Graphics::default(), |e| e.graphics),
         stored_reduce: stored.as_ref().is_some_and(|e| e.reduce),
         stored_skin: stored.as_ref().and_then(|e| e.skin),
+        stored_theme: stored.as_ref().map(|e| e.theme.clone()).unwrap_or_default(),
         mini: mini::MiniWindow::default(),
     };
     let result = run(

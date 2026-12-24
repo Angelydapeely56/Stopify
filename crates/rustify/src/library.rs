@@ -1346,6 +1346,14 @@ impl Desk {
         if let Some(skin) = skin::cards(ui, a, self.extra.skin.or(Some(Skin::Glass))) {
             self.set_skin(ui.ctx, skin)
         }
+        ui.space(6.);
+        let a = row(ui, 34.);
+        text(ui, a, tr("Theme"), 15., Weight::Semibold, WHITE);
+        let a = row(ui, themes::cards_height(ui.available_width()));
+        if let Some(id) = themes::cards(ui, a, &self.extra.theme) {
+            self.set_theme(ui.ctx, id)
+        }
+        ui.space(6.);
         self.zoom_level(ui);
         let b = self.setting(ui, "Graphics quality");
         let presets = [Graphics::Maximum, Graphics::Medium, Graphics::Off];

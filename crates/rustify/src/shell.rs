@@ -306,6 +306,7 @@ impl Desk {
         self.lab_keys(ctx);
         let show_news = self.begin(ctx);
         css::set_skin(self.extra.skin.unwrap_or_default());
+        css::set_preset(&self.extra.theme);
         self.look.apply(ctx);
         self.extra.graphics.apply(ctx, self.extra.eco, self.extra.reduce);
         css::apply_to_context(ctx, ACCENT);
@@ -808,7 +809,7 @@ impl Desk {
             .corner(Corner::Capsule);
         if css::spotify() {
             p = p.material(Material {
-                tint: Some(crate::spotify::RAISED),
+                tint: Some(crate::spotify::raised_color()),
                 shadow: 0.4,
                 ..Material::REGULAR
             });

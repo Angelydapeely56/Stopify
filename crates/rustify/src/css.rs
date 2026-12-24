@@ -1,4 +1,4 @@
-use crate::model::Skin;
+use crate::{model::Skin, themes::Preset};
 use rust_glass::{prelude::*, winit::window::Window};
 use rustify_core::user_data;
 use std::{
@@ -50,6 +50,15 @@ pub struct CustomTheme {
     pub glass_tint: Option<f32>,
     pub glass_opacity: Option<f32>,
     pub blur: Option<f32>,
+
+    /// Panels of the Spotify version.
+    pub panel: Option<Color>,
+    /// Cards and fields on them.
+    pub raised: Option<Color>,
+    /// The same under the pointer.
+    pub hover: Option<Color>,
+    /// Menus and dialogs where they are not glass.
+    pub popup: Option<Color>,
 }
 
 impl CustomTheme {
@@ -79,6 +88,10 @@ impl CustomTheme {
             icon_hover_bg: clear,
             surface_bg: gray(0x1f1f1f),
             surface_border: clear,
+            panel: gray(0x121212),
+            raised: gray(0x1f1f1f),
+            hover: gray(0x2a2a2a),
+            popup: gray(0x282828),
             ..Default::default()
         }
     }
@@ -91,7 +104,7 @@ impl CustomTheme {
             button_bg button_bg_bottom button_hover_bg button_color button_border button_opacity
             button_active_bg button_active_bg_bottom button_active_color play_bg play_bg_bottom play_color
             icon_color icon_hover_bg surface_bg surface_bg_bottom surface_border surface_opacity
-            glass_tint glass_opacity blur)
+            glass_tint glass_opacity blur panel raised hover popup)
     }
 }
 
@@ -100,6 +113,9 @@ thread_local! {
     /// What the listener's own file says, without the colors of the version below it.
     static OWN: Cell<CustomTheme> = Cell::new(CustomTheme::default());
     static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
+    static PRESET: Cell<Option<&'static Preset>> = const { Cell::new(None) };
+    /// Colors set by extensions.
+    static ADDED: Cell<CustomTheme> = Cell::new(CustomTheme::default());
 }
 
 pub fn active() -> CustomTheme {
@@ -108,7 +124,13 @@ pub fn active() -> CustomTheme {
 
 pub fn set_active(theme: CustomTheme) {
     OWN.set(theme);
-    let theme = if spotify() { theme.over(CustomTheme::spotify()) } else { theme };
+    let mut theme = ADDED.get().over(theme);
+    if let Some(preset) = PRESET.get() {
+        theme = theme.over(preset.colors(SKIN.get()))
+    }
+    if spotify() {
+        theme = theme.over(CustomTheme::spotify())
+    }
     ACTIVE_THEME.with(|cell| *cell.borrow_mut() = theme);
 }
 
@@ -119,6 +141,20 @@ pub fn spotify() -> bool {
 
 pub fn set_skin(skin: Skin) {
     if SKIN.replace(skin) != skin {
+        set_active(OWN.get())
+    }
+}
+
+/// Puts one of [`crate::themes::PRESETS`] below the listener's own colors. An unknown id takes it away.
+pub fn set_preset(id: &str) {
+    let next = crate::themes::find(id);
+    if PRESET.replace(next).map(|p| p.id) != next.map(|p| p.id) {
+        set_active(OWN.get())
+    }
+}
+/// Puts the colors of extensions over all others.
+pub fn set_added(theme: CustomTheme) {
+    if ADDED.replace(theme) != theme {
         set_active(OWN.get())
     }
 }
@@ -154,6 +190,9 @@ const TEMPLATE_CSS: &str = r#"/* Rustify Custom CSS — changes apply immediatel
  *   --muted-color: #a6adc8;
  *   --glass-opacity: 0.22;
  *   --blur: 32px;
+ *   --panel: #1e1e2e;
+ *   --raised: #313244;
+ *   --popup: #313244;
  * }
  *
  * body {
@@ -836,6 +875,30 @@ fn apply_var(t: &mut CustomTheme, name: &str, val: &str) -> bool {
         "--glass-tint" => {
             if let Some(v) = parse_opacity(val) {
                 t.glass_tint = Some(v);
+                return true;
+            }
+        }
+        "--panel" | "--panel-color" => {
+            if let Some(c) = parse_color(val) {
+                t.panel = Some(c);
+                return true;
+            }
+        }
+        "--raised" | "--raised-color" => {
+            if let Some(c) = parse_color(val) {
+                t.raised = Some(c);
+                return true;
+            }
+        }
+        "--hover" | "--hover-color" => {
+            if let Some(c) = parse_color(val) {
+                t.hover = Some(c);
+                return true;
+            }
+        }
+        "--popup" | "--popup-color" => {
+            if let Some(c) = parse_color(val) {
+                t.popup = Some(c);
                 return true;
             }
         }

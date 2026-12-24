@@ -372,9 +372,9 @@ impl Graphics {
         };
         ctx.theme.reduce_motion = reduce || self == Self::Off;
         let face = if css::spotify() {
-            Some(Color::hex(0x282828))
+            Some(css::active().popup.unwrap_or(Color::hex(0x282828)))
         } else if self == Self::Off {
-            Some(Color::hex(0x24232b))
+            Some(css::active().popup.unwrap_or(Color::hex(0x24232b)))
         } else {
             None
         };
@@ -508,6 +508,8 @@ pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Ve
 pub struct Extras {
     /// Version of the interface. `None` until the listener has chosen one.
     pub skin: Option<Skin>,
+    /// Id of a theme in [`themes::PRESETS`]. Empty for the colors of the version itself.
+    pub theme: String,
     pub last_volume: Option<f32>,
     pub history: Vec<String>,
     /// Songs played here, the latest first.

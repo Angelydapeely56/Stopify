@@ -50,7 +50,7 @@ impl Promo {
 
     pub(super) fn show(self, ui: &mut Ui) -> bool {
         let a = row(ui, self.height);
-        ui.painter().fill(a, 8., Color::hex(CARD_BG));
+        ui.painter().fill(a, 8., crate::spotify::raised_color());
         let x = |l: &TextLayout| {
             if self.wide {
                 a.left() + 16.
@@ -141,8 +141,8 @@ fn control<T: Copy + PartialEq>(
     ui.painter().fill(
         a,
         8.,
-        Color::hex(CARD_BG)
-            .lerp(Color::hex(0x2a2a2a), hover)
+        crate::spotify::raised_color()
+            .lerp(crate::spotify::hover_color(), hover)
             .fade(op),
     );
     ui.painter().fill(
@@ -217,7 +217,7 @@ fn beatmatching(ui: &mut Ui, a: Rect, on: bool, possible: bool, enabled: bool) -
         (r, 0.)
     };
     ui.painter()
-        .fill(a, 8., Color::hex(CARD_BG).lerp(Color::hex(0x2a2a2a), h));
+        .fill(a, 8., crate::spotify::raised_color().lerp(crate::spotify::hover_color(), h));
     text(
         ui,
         sub(a, 16., 0., a.width() - 80., a.height()),
@@ -495,7 +495,7 @@ impl Desk {
             let bg = if active {
                 WHITE
             } else {
-                Color::hex(CARD_BG).lerp(Color::hex(0x303030), h)
+                crate::spotify::raised_color().lerp(Color::hex(0x303030), h)
             };
             let fg = if active { Color::BLACK } else { WHITE };
             let b = b.shrink(press(ui, &r) * 1.5);

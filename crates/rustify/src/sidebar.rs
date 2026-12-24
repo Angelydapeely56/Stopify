@@ -4,7 +4,7 @@ use super::*;
 use changes::Change;
 use menus::Menu;
 use rust_glass::geometry::lerp;
-use spotify::{PANEL, RAISED};
+use spotify::{panel_color, raised_color};
 use std::hash::Hash;
 
 pub const WIDTH: f32 = 378.;
@@ -72,8 +72,8 @@ fn sliding_text(ui: &mut Ui, key: &str, a: Rect, s: &str, size: f32) {
     ui.painter().text(vec2(a.left() - x, y), &l, text_color());
     let edge = |x| rect(x, a.top(), 16., a.height());
     let left = (x / 16.).min(1.);
-    ui.painter().gradient(edge(a.right() - 16.), 0., PANEL.fade(0.), PANEL, vec2(1., 0.));
-    ui.painter().gradient(edge(a.left()), 0., PANEL.fade(left), PANEL.fade(0.), vec2(1., 0.));
+    ui.painter().gradient(edge(a.right() - 16.), 0., panel_color().fade(0.), panel_color(), vec2(1., 0.));
+    ui.painter().gradient(edge(a.left()), 0., panel_color().fade(left), panel_color().fade(0.), vec2(1., 0.));
     ui.clip = clip
 }
 /// The outlined button for an artist, `right` aligned. Returns its width and whether it was pressed.
@@ -381,7 +381,7 @@ impl Desk {
     }
     /// The title of a card and the link on its right. Returns whether that was pressed.
     fn card_head(&mut self, ui: &mut Ui, a: Rect, title: &str, link: Option<&str>) -> bool {
-        ui.painter().fill(a, 7.2, RAISED);
+        ui.painter().fill(a, 7.2, raised_color());
         let line = sub(a, PAD, 17.4, a.width() - 2. * PAD, 22.);
         let size = link.map_or(0., |l| ui.ctx.measure(l, SMALL, Weight::Bold).x + 1.);
         text(ui, sub(line, 0., 0., line.width() - size - 8., 22.), title, TEXT, Weight::Bold, WHITE);
@@ -393,7 +393,7 @@ impl Desk {
         let bio = strip_html(&p.bio);
         let bio = (!bio.is_empty()).then(|| clamp(ui, &bio, SMALL, Weight::Regular, w - 2. * PAD, 3));
         let a = row(ui, photo + 81. + bio.as_ref().map_or(0., |l| l.size.y + 20.));
-        ui.painter().fill(a, 7.2, RAISED);
+        ui.painter().fill(a, 7.2, raised_color());
         let pic = sub(a, 0., 0., w, photo);
         // Only its upper corners are round. The lower ones lie outside of the clip.
         let clip = ui.clip;

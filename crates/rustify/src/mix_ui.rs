@@ -13,7 +13,6 @@ use rustify_core::mix::{
 use rustify_player::{Blend, Curve, EqBlend, FilterBlend, VolumeBlend};
 use std::hash::Hash;
 
-const CARD_BG: u32 = 0x1f1f1f;
 const GREEN: u32 = 0x1ed760;
 const CYAN: u32 = 0x39b8e8;
 const YELLOW: u32 = 0xf8c828;

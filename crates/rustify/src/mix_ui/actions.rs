@@ -124,7 +124,7 @@ impl Desk {
             .padding(24.)
             .order(Order::Popup)
             .show(ctx, |ui| {
-                ui.painter().fill(area, 10., Color::hex(0x282828));
+                ui.painter().fill(area, 10., css::active().popup.unwrap_or(Color::hex(0x282828)));
                 let a = ui.available();
                 let heading = ui.layout_text(
                     tr(title),

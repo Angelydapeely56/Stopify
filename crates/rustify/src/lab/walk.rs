@@ -120,6 +120,9 @@ impl Walk {
     fn node(&self, label: &str) -> Option<&Node> {
         self.host.ctx.access_nodes().iter().rev().find(|n| n.label == label && self.host.ctx.screen.contains(n.rect.center()))
     }
+    fn node_anywhere(&self, label: &str) -> Option<&Node> {
+        self.host.ctx.access_nodes().iter().rev().find(|n| n.label == label)
+    }
     /// Center of the topmost widget with this accessible name. The player is drawn after the page.
     fn find(&self, label: &str) -> Option<Vec2> {
         self.node(label).map(|n| n.rect.center())
@@ -1954,4 +1957,45 @@ async fn mix_editor_visuals() {
     w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
     w.desk().extra.mix_effects = false;
     w.desk().extra.mixes.remove("spotify:playlist:m_road");
+}
+async fn themed(skin: Skin, tag: &str, page: Route) -> Walk {
+    let mut w = Walk::playing(NORMAL).await;
+    w.desk().extra.skin = Some(skin);
+    w.desk().look = Look::of(skin);
+    w.go(page).await;
+    for theme in std::iter::once("").chain(themes::PRESETS.iter().map(|p| p.id)) {
+        w.desk().extra.theme = theme.into();
+        w.frames(40);
+        w.save(&format!("111-{tag}-{}", if theme.is_empty() { "default" } else { theme }));
+    }
+    w
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn themes_on_glass() {
+    themed(Skin::Glass, "glass", Route::item("spotify:album:water")).await;
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn themes_on_panels() {
+    themed(Skin::Spotify, "spotify", Route::item("spotify:album:water")).await;
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn themes_are_picked_in_settings() {
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "spotify")] {
+        let mut w = Walk::playing(NORMAL).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        w.go(Route::Settings).await;
+        let top = w.node_anywhere("Dracula").expect("the card").rect.top();
+        w.at(vec2(700., 300.));
+        w.events(&[E::Scroll(vec2(0., 330. - top))]);
+        w.wait().await;
+        w.click("Dracula");
+        w.wait().await;
+        assert_eq!(w.desk().extra.theme, "dracula");
+        assert_eq!(accent_color(), Color::hex(themes::find("dracula").unwrap().accent));
+        w.save(&format!("110-{tag}-picker"));
+    }
 }

@@ -11,10 +11,17 @@ const TOP: f32 = 64.;
 const BAR: f32 = 80.;
 /// From the edge of the page panel to what is on it.
 pub const SIDE: f32 = 24.;
-pub const PANEL: Color = Color::hex(0x121212);
-pub const RAISED: Color = Color::hex(0x1f1f1f);
-const HOVERED: Color = Color::hex(0x2a2a2a);
-const BLACK: Color = Color::hex(0);
+/// The panels. Themes change them, like the two below.
+pub fn panel_color() -> Color {
+    css::active().panel.unwrap_or(Color::hex(0x121212))
+}
+/// Cards and fields on a panel.
+pub fn raised_color() -> Color {
+    css::active().raised.unwrap_or(Color::hex(0x1f1f1f))
+}
+pub fn hover_color() -> Color {
+    css::active().hover.unwrap_or(Color::hex(0x2a2a2a))
+}
 
 /// Size of the cover in a page head that is `w` wide.
 pub fn head_cover(w: f32) -> f32 {
@@ -23,7 +30,7 @@ pub fn head_cover(w: f32) -> f32 {
     if w < 600. { 115. } else if w < 860. { 162. } else { 208. }
 }
 fn slab(id: &str, a: Rect) -> Panel {
-    let plain = Material { tint: Some(PANEL), shadow: 0., ..Material::REGULAR };
+    let plain = Material { tint: Some(panel_color()), shadow: 0., ..Material::REGULAR };
     Panel::new(id, a).padding(0.).corner(8.).material(plain)
 }
 
@@ -147,7 +154,7 @@ impl Desk {
         }
         if expand > 0.001 {
             let color = self.cover_color(song.as_ref().map(|t| (&t.art, t.color)));
-            ctx.background().gradient(s, 0., color.lerp(BLACK, 0.35).fade(expand), color.lerp(BLACK, 0.82).fade(expand), vec2(0., 1.));
+            ctx.background().gradient(s, 0., color.lerp(css::active().bg_top.unwrap_or(Color::BLACK), 0.35).fade(expand), color.lerp(css::active().bg_top.unwrap_or(Color::BLACK), 0.82).fade(expand), vec2(0., 1.));
             let right = if pane_mode { side.left() } else { s.right() };
             self.stage(ctx, Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) }, expand)
         }
@@ -195,7 +202,7 @@ impl Desk {
             let mut p = ctx.painter(layer, screen);
             let mask = p.add_mask(main, 8., false, Feather::default());
             p.with_mask(mask, |p| {
-                p.fill(bar, 0., Color::hex(0x202020).fade(shown * t));
+                p.fill(bar, 0., raised_color().fade(shown * t));
             });
         }
         let mut ui = Ui::new(ctx, layer, Id::new("profile-sticky-ui"), bar);
@@ -225,15 +232,15 @@ impl Desk {
         let (tint, head) = match (art, page.as_deref()) {
             (Some(_), Some(p)) if p.playback().is_some_and(|p| p.1 == LIKED) => (Color::hex(0x5038a0), SIDE * 2. + head_cover(a.width() - 2. * SIDE)),
             (Some(art), Some(p)) => (self.cover_color(Some((art, p.color()))), SIDE * 2. + head_cover(a.width() - 2. * SIDE)),
-            _ if home => (self.cover_color(self.audio.now_playing.as_ref().map(|t| (&t.art, t.color))).lerp(PANEL, 0.45), 0.),
-            _ => (PANEL, 0.),
+            _ if home => (self.cover_color(self.audio.now_playing.as_ref().map(|t| (&t.art, t.color))).lerp(panel_color(), 0.45), 0.),
+            _ => (panel_color(), 0.),
         };
         let mut channel = |n: u8, v: f32| ctx.animate(Id::new(("page-tint", n)), v, Tuning::SMOOTH);
         let tint = Color::rgb(channel(0, tint.r), channel(1, tint.g), channel(2, tint.b));
         let scrolled = self.v.page_scroll;
         // In the background, which is below the page whichever of the two was drawn first.
         let mut p = ctx.background();
-        p.fill(a, 8., PANEL.fade(shown));
+        p.fill(a, 8., panel_color().fade(shown));
         let inside = p.add_mask(a, 8., false, Feather::default());
         p.with_mask(inside, |p| {
             let mut shade = |y: f32, h: f32, from: Color, to: Color| {
@@ -242,18 +249,18 @@ impl Desk {
                     p.gradient(b, 0., from.fade(shown), to.fade(shown), vec2(0., 1.))
                 }
             };
-            let half = tint.lerp(BLACK, 0.5);
+            let half = tint.lerp(css::active().bg_top.unwrap_or(Color::BLACK), 0.5);
             if matches!(page.as_deref(), Some(Page::User(_))) && head > 0. {
                 // Spotify's profile header is a grey gradient that ends in a sharp edge,
                 // with the dark page colour fading in below it.
                 let header = SIDE + 6. + head_cover(a.width() - 2. * SIDE) + 22.;
-                shade(0., header, Color::hex(0x565656), Color::hex(0x2b2b2b));
-                shade(header, 230., Color::hex(0x202020), PANEL);
+                shade(0., header, hover_color().lerp(Color::WHITE, 0.207), hover_color());
+                shade(header, 230., raised_color(), panel_color());
             } else if head > 0. {
                 shade(0., head + 1., tint, half);
-                shade(head, 233., half, PANEL)
+                shade(head, 233., half, panel_color())
             } else {
-                shade(0., 332., tint, PANEL)
+                shade(0., 332., tint, panel_color())
             }
         })
     }
@@ -267,7 +274,7 @@ impl Desk {
             let b = sub(a, x, 8., 48., 48.);
             let (r, h) = hit(ui, "Home", b, tr("Home"));
             let on = matches!(self.route, Route::Home(_));
-            ui.painter().fill(b.expand(h), Corner::Capsule, RAISED.lerp(HOVERED, h));
+            ui.painter().fill(b.expand(h), Corner::Capsule, raised_color().lerp(hover_color(), h));
             ui.painter().icon(b.center(), 24., Icon::Home, if on { text_color() } else { muted_color().lerp(text_color(), h) });
             if r.clicked() {
                 self.visit(Route::home())

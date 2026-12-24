@@ -430,7 +430,7 @@ impl Desk {
         b: &Blend,
         enabled: bool,
     ) {
-        ui.painter().fill(a, 4., Color::hex(CARD_BG));
+        ui.painter().fill(a, 4., crate::spotify::raised_color());
         ui.painter().stroke(a, 4., 2., Color::hex(0x333333));
         let a = a.shrink(2.);
         let center = a.center().x;
@@ -824,7 +824,7 @@ impl Desk {
                             let fill = if active {
                                 Color::hex(curve_color(kind))
                             } else {
-                                Color::hex(CARD_BG)
+                                crate::spotify::raised_color()
                             };
                             let stroke = if active {
                                 Color::hex(curve_color(kind))

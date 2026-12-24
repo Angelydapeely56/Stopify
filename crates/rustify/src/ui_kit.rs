@@ -65,7 +65,7 @@ impl Look {
         ctx.theme.thick.blur = self.blur;
         ctx.theme.regular.blur = self.blur * 0.75;
         ctx.theme.glass_tint = self.tint;
-        ctx.theme.flat = css::spotify().then_some(Color::hex(0x282828));
+        ctx.theme.flat = css::spotify().then(|| css::active().popup.unwrap_or(Color::hex(0x282828)));
     }
 }
 pub fn glow(ctx: &mut Context) -> ImageId {
