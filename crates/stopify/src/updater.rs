@@ -1261,9 +1261,7 @@ pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
 fn highlights() -> impl Iterator<Item = &'static str> {
     include_str!("../../../RELEASE_NOTES.md")
         .lines()
-        .skip_while(|line| *line != "## What’s new")
-        .skip(1)
-        .take_while(|line| !line.starts_with('#'))
+        .take_while(|line| *line != "## Downloads")
         .filter_map(|line| line.strip_prefix("- "))
         .filter(|line| cfg!(windows) || !line.starts_with("Windows:"))
         .take(3)
