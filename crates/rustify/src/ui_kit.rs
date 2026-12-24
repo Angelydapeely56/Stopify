@@ -567,8 +567,11 @@ pub fn heading(ui: &mut Ui, s: &str) {
     text(ui, a, s, 22., Weight::Bold, WHITE)
 }
 pub fn para(ui: &mut Ui, s: &str) {
+    note(ui, s, muted_color())
+}
+pub fn note(ui: &mut Ui, s: &str, color: Color) {
     if !s.is_empty() {
-        ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
+        ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), color);
     }
 }
 pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32) {

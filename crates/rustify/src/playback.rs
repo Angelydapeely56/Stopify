@@ -831,6 +831,19 @@ impl Desk {
                 self.v.mini_requested = true;
                 close = true
             }
+            // This menu does not scroll, and small windows have room for ten.
+            for b in self.extensions.buttons().into_iter().take(10) {
+                let (enabled, opacity) = (ui.enabled, ui.opacity);
+                if b.disabled {
+                    ui.enabled = false;
+                    ui.opacity *= 0.45
+                }
+                if ui.add(MenuItem::new(&b.label).icon(b.icon).checked(b.active)).clicked() {
+                    self.extensions.press(b.run, b.id);
+                    close = true
+                }
+                (ui.enabled, ui.opacity) = (enabled, opacity)
+            }
             let label = if self.v.fullscreen { tr("Leave full screen") } else { tr("Full screen") };
             if ui.add(MenuItem::new(label).icon(Icon::ArrowsOut).shortcut("F11")).clicked() {
                 self.full_screen();

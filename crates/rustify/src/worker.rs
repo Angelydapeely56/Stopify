@@ -52,6 +52,8 @@ pub enum Event {
     ExportDone(u64, ExportOutcome),
     ProfileSaved(String, String, Result<(), ()>),
     PickedDownloadFolder(Option<String>),
+    /// Songs for an extension: its run, its request, and what they are for.
+    ExtensionTracks(u64, u64, Vec<Track>, extensions::TrackUse),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -516,33 +518,50 @@ impl Jobs {
     pub fn connect_tracks(&self, uris: Vec<String>) {
         let j = self.clone();
         tokio::spawn(async move {
-            let mut out = Vec::new();
-            let tracks: Vec<String> = uris
-                .iter()
-                .filter(|u| u.starts_with("spotify:track:"))
-                .cloned()
-                .collect();
-            if !tracks.is_empty() {
-                out.extend(
-                    load_tracks(&j.api, &tracks)
-                        .await
-                        .into_iter()
-                        .filter(|t| t.playable && t.title != "Unavailable track"),
-                );
-            }
-            let pf = Pathfinder::new(j.api.clone());
-            for uri in uris.iter().filter(|u| u.starts_with("spotify:episode:")) {
-                if let Ok(ep) = podcast::load_episode(&pf, uri).await {
-                    out.push(ep.as_track());
-                }
-            }
-            if let Ok(mut cache) = j.tracks.lock() {
-                for track in &out {
-                    cache.insert(track.uri.clone(), track.clone());
-                }
-            }
+            let out = j.tracks_of(&uris).await;
             j.send(Event::ConnectTracks(uris, out));
         });
+    }
+    pub fn extension_tracks(&self, run: u64, id: u64, uris: Vec<String>, to: extensions::TrackUse) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let mut found = j.tracks_of(&uris).await;
+            found.sort_by_key(|t| uris.iter().position(|u| *u == t.uri));
+            j.send(Event::ExtensionTracks(run, id, found, to));
+        });
+    }
+    /// The songs and episodes of `uris` that can be played.
+    async fn tracks_of(&self, uris: &[String]) -> Vec<Track> {
+        #[cfg(feature = "lab")]
+        if lab::fixture::active() {
+            return lab::fixture::all_tracks().into_iter().filter(|t| uris.contains(&t.uri)).collect();
+        }
+        let mut out = Vec::new();
+        let tracks: Vec<String> = uris
+            .iter()
+            .filter(|u| u.starts_with("spotify:track:"))
+            .cloned()
+            .collect();
+        if !tracks.is_empty() {
+            out.extend(
+                load_tracks(&self.api, &tracks)
+                    .await
+                    .into_iter()
+                    .filter(|t| t.playable && t.title != "Unavailable track"),
+            );
+        }
+        let pf = Pathfinder::new(self.api.clone());
+        for uri in uris.iter().filter(|u| u.starts_with("spotify:episode:")) {
+            if let Ok(ep) = podcast::load_episode(&pf, uri).await {
+                out.push(ep.as_track());
+            }
+        }
+        if let Ok(mut cache) = self.tracks.lock() {
+            for track in &out {
+                cache.insert(track.uri.clone(), track.clone());
+            }
+        }
+        out
     }
     pub fn canvas_meta(&self, u: String, token: u64) -> tokio::task::JoinHandle<()> {
         let j = self.clone();

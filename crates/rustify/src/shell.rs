@@ -231,6 +231,7 @@ impl Desk {
         if plain(ctx, Key::Char('m')) {
             self.mute()
         }
+        ctx.input.keys.retain(|(key, m)| !self.extensions.key(*key, *m));
     }
     pub fn set_zoom(&mut self, ctx: &mut Context, percent: u16) {
         let percent = percent.clamp(MIN_ZOOM, MAX_ZOOM);

@@ -1446,6 +1446,7 @@ impl Desk {
                 }
             });
         }
+        self.extension_settings(ui);
         #[cfg(windows)]
         {
             group(ui, tr("Startup and window behavior"));
@@ -1734,14 +1735,18 @@ impl Desk {
         p.text(vec2(a.left() + 15., (a.center().y - l.size.y * 0.5).round()), &l, fg);
         sub(a, w - size - 14., (a.height() * 0.5 - 17.).round(), size, 34.)
     }
-    fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
+    fn setting_switch(&self, ui: &mut Ui, label: &str, value: bool) -> bool {
+        self.keyed_switch(ui, label, label, value)
+    }
+    /// For labels that are not unique.
+    pub fn keyed_switch(&self, ui: &mut Ui, key: &str, label: &str, mut value: bool) -> bool {
         let a = self.setting_with(ui, label, 52.);
-        let r = ui.in_rect(label, sub(a, 0., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut value).scale(0.86).tint(accent_color())));
+        let r = ui.in_rect(key, sub(a, 0., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut value).scale(0.86).tint(accent_color())));
         ui.ctx.access_label(r.id, label);
         r.changed()
     }
 }
-fn group(ui: &mut Ui, s: &str) {
+pub fn group(ui: &mut Ui, s: &str) {
     ui.space(14.);
     section_title(ui, s)
 }

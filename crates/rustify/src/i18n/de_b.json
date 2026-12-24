@@ -724,5 +724,16 @@
  "320 kbps • 0.14 GB/hour": "320 kbps • 0,14 GB/Stunde",
  "160 kbps • 0.07 GB/hour": "160 kbps • 0,07 GB/Stunde",
  "96 kbps • 0.04 GB/hour": "96 kbps • 0,04 GB/Stunde",
- "24 kbps • 0.01 GB/hour": "24 kbps • 0,01 GB/Stunde"
+ "24 kbps • 0.01 GB/hour": "24 kbps • 0,01 GB/Stunde",
+ "Theme": "Design",
+ "Extensions": "Erweiterungen",
+ "“{name}” has stopped. Settings shows why.": "„{name}“ wurde beendet. Der Grund steht in den Einstellungen.",
+ "Extension added. Turn it on in Settings.": "Erweiterung hinzugefügt. Schalte sie in den Einstellungen ein.",
+ "Couldn’t add this extension": "Diese Erweiterung konnte nicht hinzugefügt werden",
+ "Small programs that add features, much like those of Spicetify. They can see what you play and control the player, so only turn on those you trust.": "Kleine Programme, die Funktionen hinzufügen, ähnlich wie bei Spicetify. Sie sehen, was du hörst, und steuern den Player. Schalte nur solche ein, denen du vertraust.",
+ "Comes with the app": "In der App enthalten",
+ "Can use the internet": "Darf das Internet nutzen",
+ "Now asks for the internet. Turn it off and on again to allow that.": "Möchte jetzt das Internet nutzen. Schalte sie aus und wieder ein, um das zu erlauben.",
+ "To add one, drop its .js file on this window or put it in the folder.": "Zum Hinzufügen die .js-Datei auf dieses Fenster ziehen oder in den Ordner legen.",
+ "Open extensions folder": "Erweiterungsordner öffnen"
 }

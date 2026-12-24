@@ -18,6 +18,8 @@ pub enum Menu {
         folder: bool,
     },
     Delete(String, String),
+    /// Something an extension has to say.
+    Message { title: String, from: String, body: String },
     Logout,
     Clear,
     Song(Box<Track>, Option<(String, String)>),
@@ -75,6 +77,7 @@ impl Menu {
             Create => "create".into(),
             Edit { uri, folder, .. } => format!("edit:{uri}:{folder}"),
             Delete(u, _) => format!("delete:{u}"),
+            Message { from, title, .. } => format!("message:{from}:{title}"),
             Move(u) => format!("move:{u}"),
             Logout => "logout".into(),
             Clear => "clear".into(),
@@ -215,6 +218,8 @@ enum Do {
     SelectTracks(String),
     EditProfile(String),
     CopyProfile(String),
+    /// An item of an extension: its run and its id.
+    Extension(u64, u64),
 }
 use Menu::*;
 
@@ -787,8 +792,29 @@ impl Desk {
         }
     }
 
+    /// What is in a menu, with the items of extensions at its end.
+    fn entries(&mut self, m: &Menu, ctx: &Context) -> Vec<Entry> {
+        let mut list = self.options(m, ctx);
+        let (uri, context) = match m {
+            Song(t, src) => (&t.uri, src.as_ref().map_or("", |s| &s.0)),
+            Artist { uri, .. } | Details(uri, ..) => (uri, ""),
+            Library(i) => (&i.uri, ""),
+            _ => return list,
+        };
+        let key = m.key();
+        self.extensions.open_menu(key.clone(), vec![uri.clone()], context.to_owned());
+        for (n, (run, id, name, icon, disabled)) in self.extensions.menu_items(&key).into_iter().enumerate() {
+            let mut entry = Entry::new(icon, name, Do::Extension(run, id));
+            entry.divider = n == 0;
+            if disabled {
+                entry.action = None
+            }
+            list.push(entry)
+        }
+        list
+    }
     fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. });
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. } | Message { .. });
         let w = if matches!(m, ProfileEdit { .. }) {
             448.
         } else if dialog {
@@ -809,6 +835,11 @@ impl Desk {
             Edit { .. } => 200.,
             ProfileEdit { .. } => 330.,
             Delete(..) | Clear => 206.,
+            // About as much as the text needs. The rest scrolls.
+            Message { body, .. } => {
+                let lines: usize = body.lines().map(|l| l.chars().count().div_ceil(44).max(1)).sum();
+                (lines as f32 * 22. + 150.).clamp(190., 420.).min((ctx.screen.height() - 24.).max(190.))
+            }
             _ => (content + pad * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
         };
         (w, h, pad)
@@ -907,9 +938,10 @@ impl Desk {
 
     pub fn menu(&mut self, ctx: &mut Context) {
         let Some(mut m) = self.v.menu.take() else {
+            self.extensions.close_menu();
             return;
         };
-        let mut entries = self.options(&m, ctx);
+        let mut entries = self.entries(&m, ctx);
         if ctx.input.secondary_clicked && ctx.time > self.v.menu_time && self.v.menu_exit.is_none()
         {
             let pointer = ctx.input.pointer.unwrap_or(self.v.menu_pos);
@@ -920,7 +952,7 @@ impl Desk {
                 .find(|(rect, _)| rect.contains(pointer))
                 .map(|(_, menu)| menu.clone());
             let (w, h, _) = self.menu_dims(ctx, &m, &entries);
-            let area = if matches!(m, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. }) {
+            let area = if matches!(m, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. } | Message { .. }) {
                 Rect::from_center_size(ctx.screen.center(), vec2(w, h))
             } else {
                 Rect::from_min_size(self.v.menu_pos, vec2(w, h))
@@ -949,7 +981,7 @@ impl Desk {
                     ctx.set_focus(None);
                     ctx.request_repaint();
                     m = target_menu;
-                    entries = self.options(&m, ctx);
+                    entries = self.entries(&m, ctx);
                 }
             } else {
                 self.dismiss_menu(ctx, m.clone(), false);
@@ -998,7 +1030,7 @@ impl Desk {
             ctx.set_focus(None);
             ctx.request_repaint();
         }
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. });
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. } | Message { .. });
         let (w, h, pad) = self.menu_dims(ctx, &m, &entries);
         let area = if dialog {
             Rect::from_center_size(ctx.screen.center(), vec2(w, h))
@@ -1094,6 +1126,23 @@ impl Desk {
                                     desc.trim().into(),
                                 )
                             }))
+                        }
+                    }
+                    Message { title, from, body } => {
+                        heading(ui, title);
+                        let shown = rect(a.left(), a.top() + 42., a.width(), a.height() - 42. - 50.);
+                        ui.in_rect("message", shown, |ui| {
+                            ScrollArea::new().show(ui, |ui| {
+                                for line in body.lines() {
+                                    if line.trim().is_empty() { ui.space(6.) } else { para(ui, line) }
+                                }
+                            })
+                        });
+                        let w = button_width(ui, tr("Close"), 14., 32., 96.);
+                        let b = rect(a.right() - w, a.bottom() - 39., w, 39.);
+                        text(ui, rect(a.left(), b.top(), a.width() - w - 12., 39.), from, 12.5, Weight::Medium, FAINT);
+                        if pill(ui, "close", b, tr("Close"), None, true) {
+                            close = true
                         }
                     }
                     Delete(..) | Clear => {
@@ -1566,6 +1615,7 @@ impl Desk {
                         self.start_export(ctx, tracks, source, None);
                     }
                 }
+                Do::Extension(run, id) => self.extensions.press_menu(run, id),
                 Do::EditProfile(u) => self.open_profile_edit(ctx, &u),
                 Do::CopyProfile(u) => {
                     ctx.copy_text(profile_link(&u));

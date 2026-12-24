@@ -11,6 +11,7 @@ mod debug_info;
 mod display;
 mod dj;
 mod equalizer;
+mod extensions;
 mod hotkeys;
 mod i18n;
 mod instance;
@@ -217,6 +218,7 @@ impl Rustify {
     fn shutdown(&mut self) {
         if let Some(d) = self.desk.as_mut() {
             d.save();
+            d.extensions.close();
             d.player.stop();
             if let Some(r) = &d.presence {
                 r.clear()
@@ -497,6 +499,7 @@ impl App for Rustify {
             d.sleep_poll(None);
             d.sync_discord();
             d.sync_tray();
+            d.extensions_step(None);
         }
     }
     fn frame_limit(&self) -> Option<Duration> {
@@ -531,7 +534,8 @@ impl App for Rustify {
         // A covered window gets no frames, and the next song still needs its transition.
         if let Some(d) = self.desk.as_mut() {
             d.local = d.player.snapshot();
-            d.mix_tick()
+            d.mix_tick();
+            d.extensions_step(Some(ctx))
         }
     }
     fn closed(&mut self) {
@@ -704,6 +708,8 @@ impl App for Rustify {
             if p.is_dir() {
                 d.add_folder(p.to_string_lossy().into_owned());
                 d.go(Route::Files)
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("js")) {
+                d.install_extension(ctx, p)
             } else if local_files::is_audio_file(p) {
                 d.add_file(p);
                 d.go(Route::Files)
@@ -873,6 +879,7 @@ struct Desk {
     dj_access: Option<bool>,
     connect: connect::Receiver,
     media: Option<media::Media>,
+    extensions: extensions::Extensions,
     hotkeys: Option<hotkeys::Hotkeys>,
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,

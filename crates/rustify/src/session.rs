@@ -327,6 +327,7 @@ impl Desk {
                 !extra.no_connect && !cfg!(test),
             ),
             media: None,
+            extensions: Default::default(),
             hotkeys: None,
             jobs,
             rx,
@@ -542,6 +543,7 @@ impl Desk {
         // Signing out stops playback but keeps the listening position for the
         // same account, just like closing and reopening the app.
         self.save();
+        self.extensions.close();
         self.connect.close();
         self.player.stop();
         // It would go on with the old login and the old proxy, and nobody would save its result.
@@ -1989,6 +1991,7 @@ impl Desk {
                         self.v.remote_tracks.clear();
                     }
                 }
+                Event::ExtensionTracks(run, id, tracks, to) => self.extension_tracks(run, id, tracks, to),
                 Event::DownloadProgress(uri, title, done, total) => {
                     self.download_progress(ctx, &uri, &title, done, total);
                 }
@@ -2068,6 +2071,7 @@ impl Desk {
         }
         self.sync_discord();
         self.sync_tray();
+        self.extensions_step(Some(ctx));
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }

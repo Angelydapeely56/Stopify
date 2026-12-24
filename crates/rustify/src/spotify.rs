@@ -284,6 +284,7 @@ impl Desk {
                 self.search_box(ui, field, tr("What do you want to play?"));
                 ui.ctx.theme.control_height = usual
             });
+            let right_of_search = x + 56. + field;
             let mut x = w - 44.;
             self.me(ui, sub(a, x, 16., 32., 32.));
             for (i, label, route) in [(Icon::Folder, "Local files", Route::Files), (Icon::Clock, "Recents", Route::Recents(0))] {
@@ -292,7 +293,20 @@ impl Desk {
                     self.visit(route)
                 }
             }
-            self.dj_button(sub(a, x - 42., 14., 36., 36.))
+            x -= 42.;
+            self.dj_button(sub(a, x, 14., 36., 36.));
+            // As many as fit next to the search. All of them are in the menu of the player as well.
+            for b in self.extensions.buttons().into_iter().filter(|b| b.place == extensions::Place::Topbar) {
+                x -= 40.;
+                if x < right_of_search + 8. {
+                    break;
+                }
+                let old = std::mem::replace(&mut ui.enabled, !b.disabled);
+                if icon(ui, ("extension", b.run, b.id), sub(a, x, 14., 36., 36.), b.icon, &b.label, b.active) {
+                    self.extensions.press(b.run, b.id)
+                }
+                ui.enabled = old
+            }
         })
     }
     fn spotify_shelf(&mut self, ui: &mut Ui) {

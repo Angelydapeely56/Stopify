@@ -731,5 +731,16 @@
  "320 kbps • 0.14 GB/hour": "320 kbps • 0,14 GB/jam",
  "160 kbps • 0.07 GB/hour": "160 kbps • 0,07 GB/jam",
  "96 kbps • 0.04 GB/hour": "96 kbps • 0,04 GB/jam",
- "24 kbps • 0.01 GB/hour": "24 kbps • 0,01 GB/jam"
+ "24 kbps • 0.01 GB/hour": "24 kbps • 0,01 GB/jam",
+ "Theme": "Tema",
+ "Extensions": "Ekstensi",
+ "“{name}” has stopped. Settings shows why.": "“{name}” berhenti. Alasannya ada di Pengaturan.",
+ "Extension added. Turn it on in Settings.": "Ekstensi ditambahkan. Aktifkan di Pengaturan.",
+ "Couldn’t add this extension": "Tidak dapat menambahkan ekstensi ini",
+ "Small programs that add features, much like those of Spicetify. They can see what you play and control the player, so only turn on those you trust.": "Program kecil yang menambah fitur, mirip dengan milik Spicetify. Program ini dapat melihat apa yang Anda putar dan mengendalikan pemutar, jadi aktifkan hanya yang Anda percaya.",
+ "Comes with the app": "Bawaan aplikasi",
+ "Can use the internet": "Dapat menggunakan internet",
+ "Now asks for the internet. Turn it off and on again to allow that.": "Kini meminta akses internet. Matikan lalu nyalakan lagi untuk mengizinkannya.",
+ "To add one, drop its .js file on this window or put it in the folder.": "Untuk menambahkan, jatuhkan berkas .js ke jendela ini atau taruh di foldernya.",
+ "Open extensions folder": "Buka folder ekstensi"
 }

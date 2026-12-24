@@ -29,6 +29,18 @@ impl Language {
     ];
 
     /// Name shown in the language picker, always in that language.
+    /// As in the languages of the web.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Russian => "ru",
+            Self::Polish => "pl",
+            Self::German => "de",
+            Self::Spanish => "es",
+            Self::Indonesian => "id",
+            Self::French => "fr",
+        }
+    }
     pub fn native_name(self) -> &'static str {
         match self {
             Self::English => "English",

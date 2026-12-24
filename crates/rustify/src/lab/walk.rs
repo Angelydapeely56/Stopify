@@ -1999,3 +1999,64 @@ async fn themes_are_picked_in_settings() {
         w.save(&format!("110-{tag}-picker"));
     }
 }
+/// Extensions from the switch in Settings to their buttons, menus, messages and colors.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn extensions_in_the_app() {
+    const CODE: &str = r##"// @name Greeter
+// @description Says hello in every way it can.
+// @author Lab
+// @permission network
+new Spicetify.Topbar.Button("Say hello", "heart", () => Spicetify.PopupModal.display({ title: "Hello", content: "You are listening to " + Spicetify.Player.data.item.name + ".\n\nBye." }));
+new Spicetify.ContextMenu.Item("Greet this song", (u) => Spicetify.showNotification("Hello " + u[0]), (u) => Spicetify.URI.isTrack(u[0]), "star").register();
+Spicetify.Keyboard.registerShortcut("shift+h", () => { Spicetify.addToQueue([{ uri: "spotify:track:rain1" }]).then((n) => Spicetify.showNotification("Queued " + n)); });
+Stopify.theme.set({ accent: "#ffb347" });
+"##;
+    let dir = extensions::folder();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("greeter.js"), CODE).unwrap();
+    std::fs::write(dir.join("old.js"), "// @name Needs a web page\ndocument.body.append('x')").unwrap();
+    let skin = if std::env::var("LAB_SKIN").is_ok_and(|s| s == "spotify") { (Skin::Spotify, "spotify") } else { (Skin::Glass, "glass") };
+    let mut w = Walk::playing(NORMAL).await;
+    w.desk().extra.skin = Some(skin.0);
+    w.desk().look = Look::of(skin.0);
+    w.go(Route::Settings).await;
+    let top = w.node_anywhere("Greeter").expect("the switch").rect.top();
+    w.at(vec2(700., 300.));
+    w.events(&[E::Scroll(vec2(0., 260. - top))]);
+    w.wait().await;
+    w.click("Greeter");
+    w.click("Needs a web page");
+    w.wait().await;
+    let on: Vec<_> = w.desk().extra.extensions.iter().map(|e| (e.file.clone(), e.network)).collect();
+    assert_eq!(on, [("greeter.js".to_string(), true), ("old.js".to_string(), false)]);
+    assert!(w.desk().extensions.error("old.js").unwrap().contains("no web page"));
+    assert_eq!(accent_color(), Color::hex(0xffb347));
+    w.save(&format!("120-{}-settings", skin.1));
+    w.go(Route::item("spotify:album:water")).await;
+    let song = w.top("Harbour Glass");
+    w.right_press(song);
+    w.wait().await;
+    w.save(&format!("121-{}-song-menu", skin.1));
+    w.click("Greet this song");
+    w.frames(20);
+    w.save(&format!("122-{}-greeted", skin.1));
+    w.wait().await;
+    let queued = w.desk().audio.upcoming.len();
+    w.key(Key::Char('h'), false, true);
+    w.wait().await;
+    assert_eq!(w.desk().audio.upcoming.len(), queued + 1, "the shortcut queued a song");
+    w.click("More controls");
+    w.wait().await;
+    w.save(&format!("123-{}-player-menu", skin.1));
+    w.click("Say hello");
+    w.wait().await;
+    w.save(&format!("124-{}-message", skin.1));
+    w.click("Close");
+    w.wait().await;
+    // Off again, and nothing of it is left.
+    w.desk().enable_extension("greeter.js", false);
+    w.wait().await;
+    assert!(w.desk().extensions.buttons().is_empty());
+    assert_ne!(accent_color(), Color::hex(0xffb347));
+}

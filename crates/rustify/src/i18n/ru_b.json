@@ -724,5 +724,16 @@
  "320 kbps • 0.14 GB/hour": "320 кбит/с • 0,14 ГБ/ч",
  "160 kbps • 0.07 GB/hour": "160 кбит/с • 0,07 ГБ/ч",
  "96 kbps • 0.04 GB/hour": "96 кбит/с • 0,04 ГБ/ч",
- "24 kbps • 0.01 GB/hour": "24 кбит/с • 0,01 ГБ/ч"
+ "24 kbps • 0.01 GB/hour": "24 кбит/с • 0,01 ГБ/ч",
+ "Theme": "Тема",
+ "Extensions": "Расширения",
+ "“{name}” has stopped. Settings shows why.": "«{name}» остановлено. Причина указана в настройках.",
+ "Extension added. Turn it on in Settings.": "Расширение добавлено. Включите его в настройках.",
+ "Couldn’t add this extension": "Не удалось добавить это расширение",
+ "Small programs that add features, much like those of Spicetify. They can see what you play and control the player, so only turn on those you trust.": "Небольшие программы, которые добавляют функции, как в Spicetify. Они видят, что вы слушаете, и управляют плеером, поэтому включайте только те, которым доверяете.",
+ "Comes with the app": "Входит в состав приложения",
+ "Can use the internet": "Может использовать интернет",
+ "Now asks for the internet. Turn it off and on again to allow that.": "Теперь запрашивает доступ в интернет. Чтобы разрешить, выключите и снова включите расширение.",
+ "To add one, drop its .js file on this window or put it in the folder.": "Чтобы добавить расширение, перетащите его файл .js в это окно или положите в папку.",
+ "Open extensions folder": "Открыть папку расширений"
 }

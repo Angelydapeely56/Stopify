@@ -96,7 +96,7 @@ impl CustomTheme {
         }
     }
     /// These colors, and those of `base` where there are none.
-    fn over(self, base: Self) -> Self {
+    pub fn over(self, base: Self) -> Self {
         macro_rules! merge {
             ($($field:ident)*) => { Self { $($field: self.$field.or(base.$field)),* } };
         }
@@ -682,6 +682,15 @@ fn split_top_level_comma(s: &str) -> (&str, Option<&str>) {
         }
     }
     (s, None)
+}
+
+/// Colors by the names of the variables, without the dashes. Unknown ones are left out.
+pub fn from_vars<'a>(vars: impl Iterator<Item = &'a std::collections::BTreeMap<String, String>>) -> CustomTheme {
+    let mut theme = CustomTheme::default();
+    for (name, value) in vars.flatten() {
+        apply_var(&mut theme, &format!("--{name}"), value.trim());
+    }
+    theme
 }
 
 fn apply_var(t: &mut CustomTheme, name: &str, val: &str) -> bool {

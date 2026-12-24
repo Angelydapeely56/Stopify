@@ -510,6 +510,8 @@ pub struct Extras {
     pub skin: Option<Skin>,
     /// Id of a theme in [`themes::PRESETS`]. Empty for the colors of the version itself.
     pub theme: String,
+    /// The extensions that are on.
+    pub extensions: Vec<extensions::Enabled>,
     pub last_volume: Option<f32>,
     pub history: Vec<String>,
     /// Songs played here, the latest first.
