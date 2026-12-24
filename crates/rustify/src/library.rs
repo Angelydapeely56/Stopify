@@ -1274,7 +1274,7 @@ impl Desk {
             self.player.equalizer().set_volume_stabilization(self.extra.volume_stabilization);
             self.save();
         }
-        para(ui, tr("Automatically evens out quiet and loud parts within songs."));
+        para(ui, tr("Tames sudden loud guitars and choruses while keeping bass and quiet parts full."));
         let enabled = ui.enabled;
         if self.audio.context_uri == rustify_core::dj::URI {
             para(ui, tr("DJ controls the order of this set. Your playback settings return when you play something else."));

@@ -364,6 +364,8 @@ pub(crate) struct EqRuntime {
     release: f32,
     capture: bool,
     stabilize: bool,
+    stab_lp: Vec<f32>,
+    stab_lp_alpha: f32,
     stab_env: f32,
     stab_gain: f32,
     stab_env_attack: f32,
@@ -446,12 +448,14 @@ impl EqRuntime {
             release: 1. - (-1. / (0.100 * fs)).exp(),
             capture: false,
             stabilize,
-            stab_env: 0.16,
+            stab_lp: vec![0.; channels.max(1)],
+            stab_lp_alpha: (1. - (-std::f32::consts::TAU * 200. / fs).exp()).clamp(0.001, 0.99),
+            stab_env: 0.,
             stab_gain: 1.,
-            stab_env_attack: 1. - (-1. / (0.035 * fs)).exp(),
-            stab_env_release: 1. - (-1. / (0.450 * fs)).exp(),
-            stab_gain_attack: 1. - (-1. / (0.060 * fs)).exp(),
-            stab_gain_release: 1. - (-1. / (0.650 * fs)).exp(),
+            stab_env_attack: 1. - (-1. / (0.015 * fs)).exp(),
+            stab_env_release: 1. - (-1. / (0.280 * fs)).exp(),
+            stab_gain_attack: 1. - (-1. / (0.015 * fs)).exp(),
+            stab_gain_release: 1. - (-1. / (0.320 * fs)).exp(),
         };
         rt.update();
         rt.update_fx_coeffs();
@@ -674,20 +678,32 @@ impl EqRuntime {
             self.shared.tap.push(frame);
         }
         if self.stabilize {
+            // Split at ~200 Hz so bass/kick stay completely full and untouched.
+            // Only compress sudden loud jumps in the mid/high band (e.g. clean -> distorted guitar),
+            // never boosting quiet acoustic sections or silence.
             let mut sum_sq = 0f32;
-            for x in frame.iter() {
-                sum_sq += *x * *x;
+            let ch_count = frame.len().max(1);
+            let alpha = self.stab_lp_alpha;
+            for (c, &x) in frame.iter().enumerate() {
+                let lp = if let Some(s) = self.stab_lp.get_mut(c) {
+                    *s += alpha * (x - *s);
+                    *s
+                } else {
+                    0.
+                };
+                let high = x - lp;
+                sum_sq += high * high;
             }
-            let rms = (sum_sq / frame.len().max(1) as f32).sqrt();
-            let env_coeff = if rms > self.stab_env {
+            let high_rms = (sum_sq / ch_count as f32).sqrt();
+            let env_coeff = if high_rms > self.stab_env {
                 self.stab_env_attack
             } else {
                 self.stab_env_release
             };
-            self.stab_env += (rms - self.stab_env) * env_coeff;
-            // Smoothly pull loud sections down and lift quiet sections up without boosting silence.
-            let target_gain = if self.stab_env > 0.008 {
-                (0.16 / self.stab_env).clamp(0.28, 2.2)
+            self.stab_env += (high_rms - self.stab_env) * env_coeff;
+            const TH: f32 = 0.14;
+            let target_gain = if self.stab_env > TH {
+                (TH / self.stab_env).powf(0.65).clamp(0.40, 1.0)
             } else {
                 1.0
             };
@@ -697,16 +713,25 @@ impl EqRuntime {
                 self.stab_gain_release
             };
             self.stab_gain += (target_gain - self.stab_gain) * g_coeff;
-            for x in frame.iter_mut() {
-                *x *= self.stab_gain;
+            let g = self.stab_gain;
+            if g < 0.9995 {
+                for (c, x) in frame.iter_mut().enumerate() {
+                    let lp = self.stab_lp.get(c).copied().unwrap_or(0.);
+                    let high = *x - lp;
+                    *x = lp + high * g;
+                }
             }
         } else if (self.stab_gain - 1.0).abs() > 0.0005 {
-            self.stab_gain += (1.0 - self.stab_gain) * self.stab_gain_attack;
-            for x in frame.iter_mut() {
-                *x *= self.stab_gain;
+            self.stab_gain += (1.0 - self.stab_gain) * self.stab_gain_release;
+            let g = self.stab_gain;
+            for (c, x) in frame.iter_mut().enumerate() {
+                let lp = self.stab_lp.get(c).copied().unwrap_or(0.);
+                let high = *x - lp;
+                *x = lp + high * g;
             }
         } else {
             self.stab_gain = 1.0;
+            self.stab_env = 0.0;
         }
         for x in frame.iter_mut() {
             *x *= volume;
@@ -826,28 +851,43 @@ mod tests {
         let eq = Arc::new(EqShared::new());
         eq.set_volume_stabilization(true);
         let mut rt = EqRuntime::new(eq, 48000., 2);
-        let mut loud_out = 0f32;
-        for n in 0..48000 {
-            let s = 0.8 * (n as f32 * 0.05).sin();
-            let mut f = [s, s];
-            rt.frame(&mut f, 1.0);
-            if n >= 44000 {
-                loud_out = loud_out.max(f[0].abs());
-            }
-        }
+
+        // 1. Quiet clean mid/high (1 kHz @ 0.08) stays completely untouched.
         let mut quiet_out = 0f32;
-        for n in 0..144000 {
-            let s = 0.05 * (n as f32 * 0.05).sin();
+        for n in 0..24000 {
+            let s = 0.08 * (std::f32::consts::TAU * 1000. * n as f32 / 48000.).sin();
             let mut f = [s, s];
             rt.frame(&mut f, 1.0);
-            if n >= 140000 {
+            if n >= 20000 {
                 quiet_out = quiet_out.max(f[0].abs());
             }
         }
-        // Raw ratio is 16:1 (0.8 / 0.05); stabilized ratio should be much closer.
-        assert!(loud_out < 0.55, "loud section should be attenuated: {loud_out}");
-        assert!(quiet_out > 0.07, "quiet section should be boosted: {quiet_out}");
-        assert!(loud_out / quiet_out < 4.5, "ratio should be stabilized: {loud_out} / {quiet_out}");
+        assert!((quiet_out - 0.08).abs() < 0.002, "quiet clean part should stay untouched: {quiet_out}");
+
+        // 2. Loud distorted mid/high (1 kHz @ 0.75) gets smoothly tamed down.
+        let mut loud_out = 0f32;
+        for n in 0..24000 {
+            let s = 0.75 * (std::f32::consts::TAU * 1000. * n as f32 / 48000.).sin();
+            let mut f = [s, s];
+            rt.frame(&mut f, 1.0);
+            if n >= 20000 {
+                loud_out = loud_out.max(f[0].abs());
+            }
+        }
+        assert!(loud_out < 0.50, "loud mid/high should be tamed: {loud_out}");
+        assert!(loud_out > 0.28, "loud mid/high should still have punch: {loud_out}");
+
+        // 3. Bass (60 Hz @ 0.6) stays full and is NOT ducked down like mid/high.
+        let mut bass_out = 0f32;
+        for n in 0..48000 {
+            let s = 0.60 * (std::f32::consts::TAU * 60. * n as f32 / 48000.).sin();
+            let mut f = [s, s];
+            rt.frame(&mut f, 1.0);
+            if n >= 44000 {
+                bass_out = bass_out.max(f[0].abs());
+            }
+        }
+        assert!(bass_out > 0.54, "bass should remain full and untouched: {bass_out}");
     }
 
     #[test]
