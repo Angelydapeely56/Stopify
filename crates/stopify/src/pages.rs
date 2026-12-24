@@ -324,6 +324,13 @@ impl Desk {
                 self.page(ui, route, p)
             });
             position = scroll_position(ui, "page").y;
+            if *route == Route::Settings && !self.v.rendering_old {
+                if let Some(y) = self.v.settings_find.scroll_target() {
+                    let offset = position + y - area.top() - top_inset - 66.;
+                    set_scroll_offset(ui, "page", vec2(0., offset.max(0.)));
+                    ui.ctx.request_repaint();
+                }
+            }
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
                 if y > 0.5 {

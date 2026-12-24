@@ -610,7 +610,7 @@ impl Desk {
         if icon(ui, "stage-next", sub(a, w - 72., y, 36., 36.), Icon::MusicQueue, tr("Queue"), self.v.pane == Pane::Queue) {
             self.flip(Pane::Queue)
         }
-        self.more_button(ui, sub(a, w - 36., y, 36., 36.), true)
+        self.more_button(ui, sub(a, w - 36., y, 36., 36.))
     }
     /// Everything about the current song: its cover, the people behind it, what comes next.
     pub fn details(&mut self, ui: &mut Ui) {

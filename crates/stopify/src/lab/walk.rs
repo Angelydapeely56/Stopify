@@ -958,6 +958,11 @@ async fn pointer_and_menus() {
     w.save("58-folder-menu");
     w.tap(Key::Escape);
     w.wait().await;
+    // The catalog has invented track IDs. Use the lab's local audio for the
+    // play/pause check so the result doesn't depend on a streaming request.
+    play_sound(&mut w, "water").await;
+    w.desk().player.send(PlayerCommand::SetPaused(true));
+    w.wait().await;
     // The big player: a press on the cover plays or pauses, and the song has its menu there.
     w.click("Expand player");
     w.wait().await;
@@ -1413,8 +1418,8 @@ async fn player_bar_columns() {
     impl App for Bar {
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
             background(ctx, self.1, 0x8056fa);
-            let a = rect(8., 8., self.2, if self.2 < 560. { 96. } else { 76. });
-            Panel::new("bar", a).padding(0.).show(ctx, |ui| self.0.player_bar(ui, a, self.2 < 560.));
+            let a = rect(8., 8., self.2, if self.2 < playback::COMPACT_BAR { 104. } else { 76. });
+            Panel::new("bar", a).padding(0.).show(ctx, |ui| self.0.player_bar(ui, a, self.2 < playback::COMPACT_BAR));
         }
     }
     let Walk { mut host, app: Demo(desk, glow, _), out, .. } = Walk::new((1060, 540)).await;
@@ -1431,17 +1436,22 @@ async fn player_bar_columns() {
             }).collect(),
             ..Default::default()
         });
-        for width in [340, 400, 559, 560, 620, 859, 860, 1040] {
+        for width in [340, 400, 420, 559, 560, 620, 739, 740, 859, 860, 1040] {
             bar.2 = width as f32;
             host.step(&mut bar, 0.05, &[]);
             let find = |s: &str| host.ctx.access_nodes().iter().find(|n| n.label == s).map(|n| n.rect);
             let heart = find("Add to Liked Songs");
-            if width == 340 {
+            let volume = find("Volume").expect("slider");
+            assert!(volume.width() >= 32. && volume.right() < width as f32);
+            for name in ["Lyrics", "Queue", "Devices", "More controls"] {
+                assert!(find(name).is_some(), "{name} at {width}");
+            }
+            if width <= 420 {
                 assert!(heart.is_none());
                 continue;
             }
             let heart = heart.expect("heart");
-            assert!(heart.right() < find(if width < 560 { "Previous" } else { "Shuffle" }).unwrap().left());
+            assert!(heart.right() < find(if (width as f32) < playback::COMPACT_BAR { "Previous" } else { "Shuffle" }).unwrap().left());
             for label in [title, "E madk1d", second] {
                 if let Some(column) = find(label) {
                     assert!(column.right() + 7. <= heart.left(), "{width}: {label}");
@@ -1683,7 +1693,10 @@ async fn settings_at_every_size() {
             w.wait().await;
             w.scroll_to("Zoom level", 260.).await;
             let (a, bar) = (w.node("Zoom level").expect("the slider").rect, w.desk().v.floating[0]);
-            assert!((a.center().x - bar.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
+            // The player can span the window with a pane open. The search
+            // field stays centered on the settings column at every width.
+            let field = w.desk().v.floating[1];
+            assert!((a.center().x - field.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
             assert!(a.width() >= 30. && a.height() >= 30.);
             assert!(a.left() >= bar.left());
             w.save(&format!("91-{tag}{also}-zoom"));
@@ -2311,5 +2324,75 @@ async fn readme_pictures() {
         }
         w.wait().await;
         w.save(&format!("readme-{name}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn custom_controls() {
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "flat")] {
+        let mut w = Walk::new(SMALL).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        w.go(Route::Settings).await;
+        w.key(Key::Char('f'), true, false);
+        w.wait().await;
+        w.text("zOoM");
+        w.wait().await;
+        w.save(&format!("find-{tag}"));
+        assert_eq!(w.desk().v.playlist_find_matches, Some((1, 1)));
+        assert!(w.find("Zoom level").is_some());
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert!(!w.desk().v.playlist_find_open);
+        w.key(Key::Char('f'), true, false);
+        w.wait().await;
+        w.text("quality");
+        w.wait().await;
+        w.tap(Key::Enter);
+        w.wait().await;
+        assert_eq!(w.desk().v.playlist_find_matches.unwrap().0, 2);
+        w.key(Key::Enter, false, true);
+        w.wait().await;
+        assert_eq!(w.desk().v.playlist_find_matches.unwrap().0, 1);
+        w.tap(Key::Escape);
+        w.go(Route::home()).await;
+        let v = w.node("Volume").unwrap().rect;
+        w.press(v.center());
+        w.wait().await;
+        assert!(w.desk().local.volume > 0.);
+        let devices = w.find("Devices").unwrap();
+        w.click("More controls");
+        w.wait().await;
+        w.save(&format!("menu-{tag}"));
+        let file = w.out.join(format!("controls-{tag}.json"));
+        w.desk().v.test_interface = Some(file.clone());
+        for (src, dst) in [("Audio output", devices), ("Audio output", w.find("Queue").unwrap())] {
+            w.at(w.find(src).unwrap_or_else(|| panic!("{src} missing on {tag}: {:?}", w.app.0.extra.bar_tools)));
+            w.events(&[E::PointerDown]);
+            w.at(dst);
+            w.frames(3);
+            assert_eq!(w.host.ctx.dragged::<BarTool>(), Some(BarTool::Output));
+            w.events(&[E::PointerUp]);
+            w.wait().await;
+        }
+        assert_eq!(w.desk().extra.bar_tools.0, [BarTool::Lyrics, BarTool::Output, BarTool::Queue]);
+        w.click("Lyrics");
+        w.wait().await;
+        assert_eq!(w.desk().extra.open_pane, Pane::Lyrics);
+        w.save(&format!("lyrics-{tag}"));
+        assert!(w.desk().v.floating[0].width() >= shell::PAGE_MIN);
+        assert!(w.find("Volume").is_some());
+        // Read while the first window is still alive, without shutdown.
+        let mut fresh = Walk::new(SMALL).await;
+        fresh.desk().extra = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        fresh.desk().restore_interface();
+        assert_eq!(fresh.desk().v.pane, Pane::Lyrics);
+        assert_eq!(fresh.desk().extra.bar_tools, w.desk().extra.bar_tools);
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert_eq!(w.desk().extra.open_pane, Pane::None);
+        let closed: Extras = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(closed.open_pane, Pane::None);
     }
 }

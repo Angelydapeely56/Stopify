@@ -796,7 +796,7 @@ impl Desk {
     }
     /// The part of Settings about extensions.
     pub fn extension_settings(&mut self, ui: &mut Ui) {
-        library::group(ui, tr("Extensions"));
+        self.settings_group(ui, tr("Extensions"));
         para(ui, tr("Small programs that add features, much like those of Spicetify. They can see what you play and control the player, so only turn on those you trust."));
         let mut switch = None;
         for f in &self.extensions.list {

@@ -35,7 +35,7 @@ impl Extras {
 
 impl Desk {
     pub fn home_settings(&mut self, ui: &mut Ui) {
-        library::group(ui, tr("Home page"));
+        self.settings_group(ui, tr("Home page"));
         if !self.fold(ui, "home", tr("Sections on the home page"), "") {
             return;
         }

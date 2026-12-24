@@ -1,7 +1,7 @@
 //! The settings page, in the order people look for things: the account, the sound, how it looks,
 //! and what is rarely touched at the end.
 use super::*;
-use library::group;
+use std::cell::Cell;
 use menus::Menu;
 
 const SHORTCUTS: [(&str, &str); 15] = [
@@ -22,8 +22,60 @@ const SHORTCUTS: [(&str, &str); 15] = [
     ("Ctrl 0", "Default size"),
 ];
 
+/// Index the actual translated labels as the page lays them out. Jump once per
+/// edit or Enter, leaving wheel scrolling free between searches.
+#[derive(Default)]
+pub struct Find {
+    query: String,
+    current: usize,
+    count: Cell<usize>,
+    target: Cell<Option<f32>>,
+    jump: bool,
+}
+
+impl Find {
+    pub fn new(query: &str) -> Self {
+        Self { query: query.trim().to_lowercase(), jump: true, ..Self::default() }
+    }
+
+    pub fn next(&mut self, reverse: bool) {
+        let n = self.count.get().max(1);
+        self.current = (self.current + if reverse { n - 1 } else { 1 }) % n;
+        self.jump = true;
+    }
+
+    pub fn mark(&self, ui: &mut Ui, a: Rect, label: &str) {
+        if self.query.is_empty() || !label.to_lowercase().contains(&self.query) {
+            return;
+        }
+        let selected = self.count.get() == self.current;
+        self.count.set(self.count.get() + 1);
+        if selected {
+            self.target.set(Some(a.top()));
+        }
+        ui.painter().fill(a, 12., accent_color().fade(if selected { 0.26 } else { 0.1 }));
+    }
+
+    pub fn scroll_target(&mut self) -> Option<f32> {
+        if self.jump && self.target.get().is_some() {
+            self.jump = false;
+            return self.target.take();
+        }
+        None
+    }
+}
+
 impl Desk {
+    pub fn settings_group(&self, ui: &mut Ui, label: &str) {
+        ui.space(14.);
+        let a = row(ui, 32.);
+        self.v.settings_find.mark(ui, a, label);
+        text(ui, a, label, section_size(), Weight::Bold, WHITE)
+    }
+
     pub fn settings(&mut self, ui: &mut Ui) {
+        self.v.settings_find.count.set(0);
+        self.v.settings_find.target.set(None);
         page_title(ui, tr("Settings"));
         self.account_settings(ui);
         self.general_settings(ui);
@@ -38,7 +90,17 @@ impl Desk {
         self.storage_settings(ui);
         self.extension_settings(ui);
         self.proxy_settings(ui);
-        self.about_settings(ui)
+        self.about_settings(ui);
+        let find = &mut self.v.settings_find;
+        if !find.query.is_empty() {
+            let n = find.count.get();
+            if find.current >= n && find.current != 0 {
+                find.current = 0;
+                find.jump = true;
+                ui.ctx.request_repaint();
+            }
+            self.v.playlist_find_matches = Some(((find.current + 1).min(n), n));
+        }
     }
     /// A line that shows or hides what belongs to it. Returns whether that is shown.
     pub fn fold(&mut self, ui: &mut Ui, key: &'static str, label: &str, state: &str) -> bool {
@@ -51,8 +113,14 @@ impl Desk {
         ui.painter().fill(a, 13., Color::white(0.05 * h));
         right(ui, sub(b, 0., 0., b.width() - 30., 34.), state, 14., Weight::Medium, MUTED);
         ui.painter().icon(vec2(b.right() - 9., b.center().y), 17., if open { Icon::ChevronUp } else { Icon::ChevronDown }, text_color());
-        if r.clicked() && !self.v.unfolded.remove(key) {
-            self.v.unfolded.insert(key);
+        if r.clicked() {
+            if self.v.unfolded.remove(key) {
+                self.extra.open_settings.remove(key);
+            } else {
+                self.v.unfolded.insert(key);
+                self.extra.open_settings.insert(key.into());
+            }
+            self.save();
         }
         open
     }
@@ -115,7 +183,7 @@ impl Desk {
     }
     /// The language, and what the window does.
     fn general_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("General"));
+        self.settings_group(ui, tr("General"));
         let b = self.setting(ui, tr("Language"));
         let current = self.extra.language.unwrap_or_else(i18n::current);
         let mut selected = current.index();
@@ -161,7 +229,7 @@ impl Desk {
     }
     /// How good and how loud songs are.
     fn sound_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Sound"));
+        self.settings_group(ui, tr("Sound"));
         let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| tr(q.label())).collect();
         let b = self.setting(ui, tr("Streaming quality"));
         let mut quality = self.extra.audio_quality.index();
@@ -229,7 +297,7 @@ impl Desk {
     }
     /// How songs follow each other.
     fn playback_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Playback"));
+        self.settings_group(ui, tr("Playback"));
         if self.setting_switch(ui, tr("Crossfade songs"), self.extra.crossfade) {
             self.extra.crossfade ^= true;
             self.extra.apply_sound(&self.player);
@@ -277,7 +345,7 @@ impl Desk {
     }
     /// The phone as a remote control, and the listening history.
     fn connect_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Phone and history"));
+        self.settings_group(ui, tr("Phone and history"));
         if self.setting_switch(ui, tr("Spotify Connect"), !self.extra.no_connect) {
             self.extra.no_connect ^= true;
             self.connect.enable(!self.extra.no_connect);
@@ -302,13 +370,14 @@ impl Desk {
     }
     /// What the app looks like.
     fn appearance_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Appearance"));
+        self.settings_group(ui, tr("Appearance"));
         let a = row(ui, skin::cards_height(ui.available_width()));
         if let Some(skin) = skin::cards(ui, a, self.extra.skin.or(Some(Skin::Glass))) {
             self.set_skin(ui.ctx, skin)
         }
         ui.space(6.);
         let a = row(ui, 34.);
+        self.v.settings_find.mark(ui, a, tr("Theme"));
         text(ui, a, tr("Theme"), 15., Weight::Semibold, WHITE);
         let a = row(ui, themes::cards_height(ui.available_width()));
         if let Some(id) = themes::cards(ui, a, &self.extra.theme) {
@@ -354,7 +423,7 @@ impl Desk {
     }
     /// What costs speed, traffic and battery.
     fn performance_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Performance"));
+        self.settings_group(ui, tr("Performance"));
         let b = self.setting(ui, tr("Graphics quality"));
         let presets = [Graphics::Maximum, Graphics::Medium, Graphics::Off];
         let mut selected = self.extra.graphics as usize;
@@ -423,7 +492,7 @@ impl Desk {
     }
     /// How lyrics are shown.
     fn lyrics_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Lyrics"));
+        self.settings_group(ui, tr("Lyrics"));
         let b = self.setting(ui, tr("Text size"));
         let lyric_sizes = [tr("Small"), tr("Normal"), tr("Large")];
         if ui
@@ -491,7 +560,7 @@ impl Desk {
     }
     /// Keys.
     fn control_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Controls"));
+        self.settings_group(ui, tr("Controls"));
         if self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
             self.extra.no_keys ^= true;
             self.save()
@@ -535,7 +604,7 @@ impl Desk {
     }
     /// Songs on this computer.
     fn storage_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Downloads and storage"));
+        self.settings_group(ui, tr("Downloads and storage"));
         let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| tr(q.label())).collect();
         let b = self.setting(ui, tr("Download quality"));
         let mut quality = self.extra.download_quality.index();
@@ -611,7 +680,7 @@ impl Desk {
     }
     /// The way to the internet.
     fn proxy_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("Proxy"));
+        self.settings_group(ui, tr("Proxy"));
         let a = self.setting(ui, tr("Proxy type"));
         self.v.proxy.mode(ui, a);
         self.v.proxy.fields(ui);
@@ -622,7 +691,7 @@ impl Desk {
     }
     /// The version, and where it comes from.
     fn about_settings(&mut self, ui: &mut Ui) {
-        group(ui, tr("About Stopify"));
+        self.settings_group(ui, tr("About Stopify"));
         let about = tf(
             "Stopify {version} is independent of Spotify AB.",
             &[("version", updater::CURRENT_VERSION)],
@@ -690,6 +759,7 @@ impl Desk {
         let w = ui.available_width();
         let a = row(ui, 98.);
         ui.painter().fill(a, 13., Color::white(0.044));
+        self.v.settings_find.mark(ui, a, tr("Zoom level"));
         text(ui, sub(a, 15., 12., w - 158., 28.), tr("Zoom level"), 15., Weight::Medium, WHITE);
         let b = sub(a, 14., 48., w - 28., 34.);
         let mut pct: f32 = ui.ctx.get(ui.make_id("zoom-preview"));

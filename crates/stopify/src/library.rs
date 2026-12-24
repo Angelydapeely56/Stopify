@@ -1091,6 +1091,7 @@ impl Desk {
         let fg = theme.text.unwrap_or(WHITE);
         p.fill(a, 13., bg.fade(theme.surface_opacity.unwrap_or(1.0)));
         p.text(vec2(a.left() + 15., (a.center().y - l.size.y * 0.5).round()), &l, fg);
+        self.v.settings_find.mark(ui, a, label);
         sub(a, w - size - 14., (a.height() * 0.5 - 17.).round(), size, 34.)
     }
     pub fn setting_switch(&self, ui: &mut Ui, label: &str, value: bool) -> bool {
@@ -1103,10 +1104,6 @@ impl Desk {
         ui.ctx.access_label(r.id, label);
         r.changed()
     }
-}
-pub fn group(ui: &mut Ui, s: &str) {
-    ui.space(14.);
-    section_title(ui, s)
 }
 #[cfg(test)]
 mod tests {

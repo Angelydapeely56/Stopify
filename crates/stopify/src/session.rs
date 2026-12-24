@@ -361,6 +361,7 @@ impl Desk {
             lab: Default::default(),
         };
         d.v.connect = d.connect.snapshot();
+        d.restore_interface();
         if language_first || new_id || search_history_migrated {
             d.save();
         }
@@ -496,9 +497,24 @@ impl Desk {
             self.jobs.remove_recent_searches(search_uris);
         }
     }
+    pub(crate) fn restore_interface(&mut self) {
+        if self.extra.open_pane != Pane::None {
+            self.flip(self.extra.open_pane);
+        }
+        for key in ["keyboard", "equalizer", "home"] {
+            if self.extra.open_settings.contains(key) {
+                self.v.unfolded.insert(key);
+            }
+        }
+    }
+
     pub fn save(&mut self) {
         // Headless playback tests use a muted player and a temporary queue.
         if cfg!(test) {
+            #[cfg(all(test, feature = "lab"))]
+            if let Some(path) = &self.v.test_interface {
+                self.write_interface(path);
+            }
             return;
         }
         let a = self.player.snapshot();
@@ -529,8 +545,11 @@ impl Desk {
             };
         }
         user_data::save_preferences(p);
+        self.write_interface(&extras_path());
+    }
+
+    fn write_interface(&self, path: &std::path::Path) {
         if let Ok(bytes) = serde_json::to_vec(&self.extra) {
-            let path = extras_path();
             let tmp = path.with_extension("tmp");
             if std::fs::write(&tmp, bytes).is_ok() {
                 let _ = std::fs::rename(tmp, path);
@@ -629,6 +648,7 @@ impl Desk {
         self.v.selection_uri.clear();
         self.v.selection_anchor = None;
         self.v.search_history_open = false;
+        self.v.settings_find = Default::default();
         self.v.playlist_find_open = false;
         self.v.playlist_find_focus = false;
         self.v.playlist_find_typing = false;
