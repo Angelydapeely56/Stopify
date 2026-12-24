@@ -1401,6 +1401,8 @@ version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.2.0",
 ]
 
@@ -2549,7 +2551,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3039,6 +3041,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "relative-path"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3110,6 +3121,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "rquickjs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
+dependencies = [
+ "rquickjs-core",
+]
+
+[[package]]
+name = "rquickjs-core"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
+dependencies = [
+ "hashbrown 0.17.2",
+ "relative-path",
+ "rquickjs-sys",
+]
+
+[[package]]
+name = "rquickjs-sys"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "rust-glass"
 version = "0.4.0"
 dependencies = [
@@ -3152,104 +3192,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
-]
-
-[[package]]
-name = "rustify"
-version = "0.1.8"
-dependencies = [
- "base64 0.22.1",
- "block2 0.6.2",
- "flate2",
- "futures-util",
- "image",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-media-player",
- "protobuf",
- "protobuf-codegen",
- "reqwest",
- "ring",
- "rust-glass",
- "rust_h264",
- "rustify-core",
- "rustify-player",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "uuid",
- "windows",
- "windows-registry",
- "winresource",
- "zbus",
-]
-
-[[package]]
-name = "rustify-audio"
-version = "0.1.8"
-dependencies = [
- "claxon",
- "cpal",
- "futures",
- "lewton",
- "libc",
- "pulseaudio",
- "serde",
- "symphonia",
-]
-
-[[package]]
-name = "rustify-cli"
-version = "0.1.8"
-dependencies = [
- "rustify-audio",
- "rustify-core",
- "rustify-player",
- "rustify-proto",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-core"
-version = "0.1.8"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "quick-xml",
- "reqwest",
- "ring",
- "rustify-audio",
- "rustify-proto",
- "security-framework",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "rustify-player"
-version = "0.1.8"
-dependencies = [
- "rustify-audio",
- "rustify-core",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-proto"
-version = "0.1.8"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3634,6 +3576,93 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stopify"
+version = "0.1.8"
+dependencies = [
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "flate2",
+ "futures-util",
+ "image",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-media-player",
+ "protobuf",
+ "protobuf-codegen",
+ "reqwest",
+ "ring",
+ "rquickjs",
+ "rust-glass",
+ "rust_h264",
+ "serde",
+ "serde_json",
+ "stopify-core",
+ "stopify-player",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+ "windows",
+ "windows-registry",
+ "winresource",
+ "zbus",
+]
+
+[[package]]
+name = "stopify-audio"
+version = "0.1.8"
+dependencies = [
+ "claxon",
+ "cpal",
+ "futures",
+ "lewton",
+ "libc",
+ "pulseaudio",
+ "serde",
+ "symphonia",
+]
+
+[[package]]
+name = "stopify-core"
+version = "0.1.8"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "quick-xml",
+ "reqwest",
+ "ring",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "stopify-audio",
+ "stopify-proto",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "stopify-player"
+version = "0.1.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "stopify-audio",
+ "stopify-core",
+ "tokio",
+]
+
+[[package]]
+name = "stopify-proto"
+version = "0.1.8"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "strict-num"

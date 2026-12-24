@@ -141,6 +141,26 @@ pub(crate) struct DrawData {
     pub quality: crate::gpu::Quality,
 }
 
+impl DrawData {
+    /// The same for frames that look the same. The time only moves what is drawn again anyway.
+    pub fn hash(&self, corner: f32) -> u64 {
+        use crate::gpu::hash_bytes;
+        use bytemuck::{bytes_of, cast_slice};
+        let mut h = hash_bytes(0xcbf2_9ce4_8422_2325, cast_slice(&self.shapes));
+        for part in [cast_slice(&self.glasses), cast_slice(&self.gshapes), cast_slice(&self.masks), bytes_of(&self.clear), bytes_of(&self.light), bytes_of(&self.ppp), bytes_of(&corner)] {
+            // The length keeps the parts apart.
+            h = hash_bytes(hash_bytes(h, &(part.len() as u32).to_le_bytes()), part);
+        }
+        for c in &self.cmds {
+            h = match c {
+                Cmd::Shapes { start, end, image } => hash_bytes(h, cast_slice(&[1, *start, *end, image.0])),
+                Cmd::Glass { index, probe } => hash_bytes(h, cast_slice(&[2, *index, *probe])),
+            };
+        }
+        hash_bytes(h, &[self.quality as u8])
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Paint {
     pub ppp: f32,
@@ -175,41 +195,6 @@ impl Paint {
     pub fn ensure_layer(&mut self, i: usize) {
         while self.layers.len() <= i {
             self.layers.push(LayerList::default());
-        }
-    }
-
-    /// Move the content drawn so far before drawing fixed window controls.
-    pub fn translate_content(&mut self, offset: Vec2) {
-        let d = offset * self.ppp;
-        let shift = |r: &mut [f32; 4]| {
-            r[0] += d.x;
-            r[1] += d.y;
-            r[2] += d.x;
-            r[3] += d.y;
-        };
-        for layer in &mut self.layers {
-            for s in &mut layer.shapes {
-                shift(&mut s.rect);
-                shift(&mut s.clip);
-                if s.kind == GLYPH && s.radius[1] > 0. {
-                    s.radius[0] += d.x;
-                }
-            }
-            for (g, _) in &mut layer.glasses {
-                shift(&mut g.bounds);
-                shift(&mut g.clip);
-                g.origin[0] += d.x;
-                g.origin[1] += d.y;
-                g.glow_pos[0] += d.x;
-                g.glow_pos[1] += d.y;
-            }
-        }
-        for g in &mut self.data.gshapes {
-            g.center[0] += d.x;
-            g.center[1] += d.y;
-        }
-        for m in &mut self.data.masks {
-            shift(&mut m.rect);
         }
     }
 

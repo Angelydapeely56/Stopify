@@ -100,8 +100,6 @@ pub trait App {
     /// How much larger than usual the interface is drawn. It stops where the window
     /// would have less room than [`Options::min_size`].
     fn zoom(&self) -> f32 { 1.0 }
-    /// Allow a scrollable UI to exceed the minimum layout size.
-    fn pans_at_high_zoom(&self) -> bool { false }
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
@@ -312,6 +310,8 @@ fn a_press_does_not_outlive_its_window() {
     assert_eq!(input.modifiers, Modifiers::default());
 }
 
+/// A window shows the same frame at most this long, should the system have lost it unnoticed.
+const SHOWN_FOR: Duration = Duration::from_secs(5);
 /// Shortest time between frames that the GPU surface does not pace.
 const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
 
@@ -335,11 +335,11 @@ fn frames_the_surface_does_not_pace_are_limited() {
 }
 
 /// Pixels per point of a window of `size` pixels, with the zoom of the app as far as it leaves
-/// the window `min` points.
+/// the window `min` points. A tiled window can be smaller than allowed, and shrinks what it shows.
 fn pixels_per_point(size: PhysicalSize<u32>, scale: f64, zoom: f32, min: (f32, f32)) -> f32 {
     let scale = scale as f32;
     let room = (size.width as f32 / min.0).min(size.height as f32 / min.1) / scale;
-    scale * zoom.min(room.max(1.0))
+    scale * zoom.min(room.max(0.5))
 }
 
 #[test]
@@ -348,7 +348,8 @@ fn zoom_leaves_room_for_the_smallest_window() {
     assert_eq!(ppp(1520, 1080, 1.0, 1.5), 1.5);
     assert_eq!(ppp(1520, 1080, 1.0, 3.0), 2.0);
     assert_eq!(ppp(1520, 1080, 2.0, 1.5), 2.0, "no room, and the scale of the display stays");
-    assert_eq!(ppp(400, 300, 1.0, 1.0), 1.0, "a tiled window can be smaller than allowed");
+    assert_eq!(ppp(608, 432, 1.0, 1.0), 0.8, "a tiled window can be smaller than allowed");
+    assert_eq!(ppp(100, 100, 1.0, 1.0), 0.5, "but it stays readable");
     assert_eq!(ppp(400, 300, 1.0, 0.5), 0.5);
 }
 
@@ -366,6 +367,13 @@ struct Host<A: App> {
     info: FrameInfo,
     clipboard: Option<Clipboard>,
     redraw: bool,
+    /// We asked for the frame, not the system, which does so when the window lost what it showed.
+    asked: bool,
+    /// The next frame reaches the window even when it is the same.
+    present: bool,
+    /// What the last frame was made of.
+    last_data: (u64, u32),
+    shown: Instant,
     was_animating: bool,
     /// The last frame reached the GPU surface, whose present mode paces the next.
     paced: bool,
@@ -398,6 +406,10 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         info: FrameInfo::default(),
         clipboard: None,
         redraw: true,
+        asked: false,
+        present: true,
+        last_data: (0, 0),
+        shown: Instant::now(),
         was_animating: false,
         paced: false,
         error: None,
@@ -593,6 +605,7 @@ impl<A: App> Host<A> {
         if (width, height) != (live.config.width, live.config.height) {
             live.config.width = width;
             live.config.height = height;
+            self.present = true;
             if live.raster.is_none() { live.surface.configure(&live.gpu.device, &live.config); }
         }
         let now = Instant::now();
@@ -611,11 +624,8 @@ impl<A: App> Host<A> {
 
         if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
         let scale = live.window.scale_factor();
-        let ppp = if self.app.pans_at_high_zoom() {
-            scale as f32 * self.app.zoom()
-        } else {
-            pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size)
-        };
+        let ppp = pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size);
+        self.ctx.zoom = ppp / scale as f32;
         let size = vec2(width as f32, height as f32) / ppp;
         let mut events = std::mem::take(&mut self.events);
         // A new scale moves everything under a pointer that rests.
@@ -651,7 +661,16 @@ impl<A: App> Host<A> {
         let ui_ms = (ui_done - now).as_secs_f32() * 1000.0;
         self.info.ui_ms = smooth(self.info.ui_ms, ui_ms);
 
+        // Presenting costs more than the interface does, so a frame like the last one is left out.
+        let news = !self.ctx.uploads.is_empty() || self.ctx.text.has_news();
+        let mut same = false;
         if let Some(renderer) = &mut live.renderer {
+            let data = self.ctx.paint.data.hash(if live.corner <= 0.0 { 0.0 } else { live.corner * ppp });
+            same = std::mem::replace(&mut self.last_data, (data, renderer.quality_step())) == (data, renderer.quality_step())
+                && !news
+                && !self.present
+                && !renderer.stats_pending()
+                && now - self.shown < SHOWN_FOR;
             for u in self.ctx.uploads.drain(..) {
                 renderer.upload_image(u);
             }
@@ -662,8 +681,12 @@ impl<A: App> Host<A> {
         } else if let Some(raster)=&mut live.raster {raster.upload(&mut self.ctx); }
 
         let enc;
-        if let Some(renderer) = &mut live.renderer {
+        if same {
+            enc = Instant::now();
+        } else if let Some(renderer) = &mut live.renderer {
             use wgpu::CurrentSurfaceTexture as C;
+            // Until it is shown, also when the surface has none to draw on now.
+            self.present = true;
             let frame = match live.surface.get_current_texture() {
                 C::Success(t) => t,
                 C::Suboptimal(t) => {
@@ -692,6 +715,8 @@ impl<A: App> Host<A> {
             live.window.pre_present_notify();
             live.gpu.queue.present(frame);
             self.paced = true;
+            self.present = false;
+            self.shown = now;
         } else {
             enc = Instant::now();
             #[cfg(windows)]
@@ -788,6 +813,7 @@ impl<A: App> Host<A> {
                 HostCommand::Show => {
                     self.reopen(el);
                     if let Some(l) = &self.live {
+                        self.present = true;
                         l.window.set_visible(true);
                         l.window.set_minimized(false);
                         l.window.focus_window();
@@ -937,12 +963,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         }
         let ppp = self.live.as_ref().map_or(1.0, |l| {
             let (size, scale) = (l.window.inner_size(), l.window.scale_factor());
-            if self.app.pans_at_high_zoom() {
-                scale * f64::from(self.app.zoom())
-            } else {
-                pixels_per_point(size, scale, self.app.zoom(), self.options.min_size).into()
-            }
+            pixels_per_point(size, scale, self.app.zoom(), self.options.min_size).into()
         });
+        self.present |= matches!(
+            &ev,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(_) | WindowEvent::Focused(_)
+        );
         let mut dirty = true;
         let label = match &ev {
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } => "press",
@@ -962,6 +988,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::RedrawRequested => {
                 self.redraw = false;
+                self.present |= !std::mem::take(&mut self.asked);
                 self.frame();
                 dirty = false;
             }
@@ -1092,6 +1119,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                     return;
                 }
             }
+            self.asked = true;
             live.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);
             return;
@@ -1101,6 +1129,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         if let Some(renderer)=&mut live.renderer && renderer.stats_pending() {
             let stats = renderer.poll_stats();
             if self.ctx.apply_stats(stats) {
+                self.asked = true;
                 live.window.request_redraw();
             }
             let soon = now + Duration::from_millis(8);

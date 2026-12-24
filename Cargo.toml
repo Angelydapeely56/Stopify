@@ -1,12 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/rustify-proto",
-    "crates/rustify-core",
-    "crates/rustify-audio",
-    "crates/rustify-player",
-    "crates/rustify-cli",
-    "crates/rustify",
+    "crates/stopify-proto",
+    "crates/stopify-core",
+    "crates/stopify-audio",
+    "crates/stopify-player",
+    "crates/stopify",
 ]
 
 [workspace.package]

@@ -1,0 +1,93 @@
+# Makes the Windows installer and publishes it as a GitHub release.
+# A release only happens when someone starts this by hand on main. A pull request that touches the
+# installer builds the same files to try them, and publishes nothing.
+name: Release
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-windows.ps1
+      - crates/stopify/src/setup.rs
+      - crates/stopify/src/setup/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$(head -1 RELEASE_NOTES.md)" != "# Stopify $version" ]; then
+            echo "::error::RELEASE_NOTES.md is not about version $version"
+            exit 1
+          fi
+      - name: Is this version new, and is this main?
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are made from main"
+            exit 1
+          fi
+          if [ -n "$(git ls-remote origin "refs/tags/$TAG")" ]; then
+            echo "::error::$TAG is out already. Raise the version in Cargo.toml first."
+            exit 1
+          fi
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked -p stopify
+      - name: Build
+        run: cargo build --locked --release -p stopify
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/windows/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [check, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: files
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          (cd files && sha256sum -c SHA256SUMS.txt)
+          tail -n +2 RELEASE_NOTES.md > notes.md
+          # GitHub adds the list of merged pull requests and the link to all changes.
+          gh release create "v$VERSION" files/* --target "$GITHUB_SHA" \
+            --title "Stopify $VERSION" --notes-file notes.md --generate-notes
