@@ -1465,7 +1465,7 @@ async fn equalizer() {
     play_sound(&mut w, "water").await;
     w.desk().v.unfolded.insert("equalizer");
     w.go(Route::Settings).await;
-    w.scroll_to("Save as preset", 200.).await;
+    w.scroll_to("Equalizer", 60.).await;
     let rest = vec2(330., 40.);
     w.at(rest);
     w.wait().await;
@@ -1579,7 +1579,7 @@ async fn equalizer_in_small_windows() {
     (extra.eq_preset, extra.eq_effect) = (EQ_CUSTOM, 2);
     w.desk().v.unfolded.insert("equalizer");
     w.go(Route::Settings).await;
-    w.scroll_to("Save as preset", 200.).await;
+    w.scroll_to("Equalizer", 60.).await;
     w.save("9a-equalizer-small");
     for (width, tag) in [(856, "narrow"), (760, "narrowest")] {
         let mut w = Walk::new((width, 900)).await;
@@ -1590,7 +1590,7 @@ async fn equalizer_in_small_windows() {
         w.desk().v.pane = Pane::Queue;
         w.desk().v.unfolded.insert("equalizer");
         w.go(Route::Settings).await;
-        w.scroll_to("Save as preset", 200.).await;
+        w.scroll_to("Equalizer", 60.).await;
         w.click("Save as preset");
         w.frames(2);
         w.click("Preset name");
@@ -1666,6 +1666,10 @@ async fn zoom_in_settings() {
 async fn settings_at_every_size() {
     const CLOSE: &str = "Close button should minimize the Stopify window";
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal"), (WIDE, "wide"), ((2560, 1400), "huge")] {
+        // One size alone, so that several can run next to each other.
+        if std::env::var("LAB_SIZE").is_ok_and(|only| only != tag) {
+            continue;
+        }
         let mut w = Walk::playing(size).await;
         w.go(Route::Settings).await;
         w.save(&format!("90-{tag}-settings"));

@@ -590,6 +590,12 @@ pub fn note(ui: &mut Ui, s: &str, color: Color) {
     }
 }
 pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32) {
+    hit_with(ui, key, a, |n| {
+        n.label(label);
+    })
+}
+/// [`hit`] that says more about itself than its name.
+pub fn hit_with(ui: &mut Ui, key: impl Hash, a: Rect, describe: impl FnOnce(&mut rust_glass::accessibility::Node)) -> (Response, f32) {
     let id = ui.make_id(key);
     let r = ui.interact(id, a, Sense::Click);
     if r.hovered {
@@ -597,7 +603,7 @@ pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32)
     }
     ui.ctx.focusable(id);
     if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Button, a) {
-        n.label(label);
+        describe(n);
     }
     let t = ui
         .ctx

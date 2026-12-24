@@ -45,10 +45,9 @@ impl Desk {
         let open = self.v.unfolded.contains(key);
         let b = self.setting_with(ui, label, 110.);
         let a = rect(ui.max_rect.left(), b.top() - 7., ui.available_width(), 48.);
-        let (r, h) = hit(ui, ("fold", key), a, label);
-        if let Some(n) = ui.access(r.id, rust_glass::accessibility::Role::Button, a) {
+        let (r, h) = hit_with(ui, ("fold", key), a, |n| {
             n.label(label).expanded(open);
-        }
+        });
         ui.painter().fill(a, 13., Color::white(0.05 * h));
         right(ui, sub(b, 0., 0., b.width() - 30., 34.), state, 14., Weight::Medium, MUTED);
         ui.painter().icon(vec2(b.right() - 9., b.center().y), 17., if open { Icon::ChevronUp } else { Icon::ChevronDown }, text_color());
