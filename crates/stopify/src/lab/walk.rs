@@ -182,7 +182,14 @@ impl Walk {
         let top = nodes.iter().rev().find(|n| n.label == label).unwrap_or_else(|| panic!("no widget named {label:?}")).rect.top();
         // At the edge of the page, where no slider takes the wheel.
         let v = &self.app.0.v;
-        let at = if css::spotify() { v.library_edge.right() + 12. } else { v.floating[0].left() + 2. };
+        let at = if css::spotify() {
+            v.library_edge.right() + 12.
+        } else if v.floating[1].width() < 560. && v.floating[1].width() > 0. {
+            // When the player spans both sidebars, aim at the narrow page.
+            v.floating[1].left() + 2.
+        } else {
+            v.floating[0].left() + 2.
+        };
         self.at(vec2(at, 200.));
         self.events(&[E::Scroll(vec2(0., y - top))]);
         self.wait().await;
