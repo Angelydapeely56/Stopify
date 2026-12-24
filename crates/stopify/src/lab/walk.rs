@@ -2258,3 +2258,58 @@ async fn new_languages() {
     }
     i18n::set(English);
 }
+/// The pictures of the README, sharp enough for a large screen. `LAB_PICTURE` takes one alone.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn readme_pictures() {
+    for name in ["home", "spotify", "lyrics", "equalizer", "themes", "sections"] {
+        if std::env::var("LAB_PICTURE").is_ok_and(|only| only != name) {
+            continue;
+        }
+        let mut w = Walk::scaled((2480, 1550), 2.).await;
+        w.desk().player.set_volume(0.6);
+        if matches!(name, "spotify" | "lyrics") {
+            w.desk().extra.skin = Some(Skin::Spotify);
+            w.desk().look = Look::of(Skin::Spotify);
+        }
+        if name == "equalizer" {
+            play_sound(&mut w, "rain").await;
+        } else {
+            w.play("water", 1, 74_000, true).await;
+        }
+        match name {
+            "spotify" => w.go(Route::item("spotify:album:water")).await,
+            "lyrics" => {
+                w.go(Route::home()).await;
+                w.desk().v.pane = Pane::Lyrics;
+            }
+            "equalizer" => {
+                w.desk().v.unfolded.insert("equalizer");
+                w.go(Route::Settings).await;
+                w.scroll_to("Equalizer", 110.).await;
+                w.click("Equalizer");
+                w.click("Flat");
+                w.wait().await;
+                w.click("Bass Booster");
+            }
+            "themes" => {
+                w.go(Route::Settings).await;
+                w.scroll_to("Dracula", 330.).await;
+            }
+            "sections" => {
+                w.desk().v.unfolded.insert("home");
+                w.go(Route::Settings).await;
+                w.scroll_to("Sections on the home page", 130.).await;
+                w.click("Shows to try");
+            }
+            _ => w.go(Route::home()).await,
+        }
+        w.at(vec2(4., 4.));
+        if name == "equalizer" {
+            // The song may have ended by now, and the spectrum needs one.
+            play_sound(&mut w, "rain").await;
+        }
+        w.wait().await;
+        w.save(&format!("readme-{name}"));
+    }
+}

@@ -1,24 +1,35 @@
-# Stopify 0.1.8
+# Stopify 0.2.0
 
-## What’s new
+Stopify is a Spotify player for Windows with its own interface. You sign in with your Spotify account and get your playlists, liked songs, podcasts and recommendations in a light, native app. This is the first release.
 
-- Songs can fade into each other, for as long as you choose, or follow each other without a gap. Both are under Playback in Settings.
-- Every song plays at the same loudness, so a loud one no longer jumps at you after a quiet one. Choose Loud, Normal or Quiet. The volume slider now changes evenly from one end to the other, and low is really low.
-- Arrange your home page: move its sections up or down and turn off the ones you don’t want.
-- Control Stopify from Spotify on your phone, including the queue. What you play counts for your Spotify history even when Connect is off or the internet was gone for a while.
-- Settings are sorted anew. The equalizer and the keyboard shortcuts open with a click, and the player bar can take the whole width of the window.
-- Lyrics start at the top of the page, without an empty space above them.
-- Six more languages: Português, Italiano, Türkçe, हिन्दी, 简体中文 and 日本語.
-- Everything is called Stopify now, with its own logo. Your login, settings and downloads come along by themselves.
-- It opens right away: you see your home page, library and playlists as they were the last time, while the current ones load behind them. Pages also start loading while the pointer is on them.
-- No more cut-off buttons in a small window. The window stops getting smaller before anything is hidden, and a high zoom level adapts to it.
-- 15 new themes, and extensions written in JavaScript, both in Settings.
-- Sharing with Discord is gone.
-- Fixes: Lists in Settings are as tall as what is in them, Settings has its margins back in the Spotify look, covers no longer hang over the edge of the page, and Stopify no longer writes log files.
+## What it can do
+
+- Play your songs, playlists and podcasts from Spotify
+- Crossfade between songs, all at the same loudness
+- Use your phone as the remote, without getting up
+- Gapless playback, and a crossfade of up to 12 seconds
+- Music files from your own disk, and playlists downloaded for offline listening
+- Lyrics that follow the song, word by word where they are available
+- A glass look or one close to the Spotify desktop app, with 15 themes
+- A home page where you move sections or turn them off
+- An equalizer with presets, effects and a live spectrum
+- JavaScript extensions, much like those of Spicetify
+- A mini player, media keys, shortcuts, a sleep timer and an interface in 13 languages
+
+To use your phone as the remote, open Spotify on it, tap the devices button and choose this computer.
+
+## What it is not
+
+- It is not made or approved by Spotify. It is an independent project.
+- It is not a way around Spotify. You need your own account, and some songs and Lossless need Premium.
+- It is not a web page in a window. There is no browser inside.
+- It is not finished. If something breaks, please open an issue. Settings has a button that copies the details that help.
 
 ## Downloads
 
 | File | |
 | --- | --- |
-| `Stopify-0.1.8-Setup.exe` | Installs Stopify on Windows 10 or 11 |
-| `Stopify-0.1.8-Portable.exe` | Runs without installing |
+| `Stopify-0.2.0-Setup.exe` | Installs Stopify on Windows 10 or 11 |
+| `Stopify-0.2.0-Portable.exe` | Runs without installing |
+
+The files are not signed yet, so Windows may show a warning about an unknown publisher the first time. `SHA256SUMS.txt` lets you check that a download arrived intact.

@@ -11,9 +11,10 @@ is not a reason. When they ask:
 1. Raise `version` in `Cargo.toml` and let cargo update `Cargo.lock`. New features raise the middle
    number, fixes the last one.
 2. Rewrite `RELEASE_NOTES.md` for this version, in plain words for listeners. The first line is
-   `# Stopify <version>`. Under `## What’s new` goes a list; its first three points also show up in
-   the app after an update. Then the downloads: `Stopify-<version>-Setup.exe` is the installer,
-   `Stopify-<version>-Portable.exe` runs without installing.
+   `# Stopify <version>`. Under `## What’s new` goes a list; the first three points of the file also
+   show up in the app after an update, so keep those short. Then, under `## Downloads`, the
+   downloads: `Stopify-<version>-Setup.exe` is the installer, `Stopify-<version>-Portable.exe` runs
+   without installing.
 3. Get that into `main`.
 4. Run the `Release` workflow on `main`. It tests, builds the Windows installer, and publishes the
    release with its tag, checksums and list of changes.

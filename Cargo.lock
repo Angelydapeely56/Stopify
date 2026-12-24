@@ -3579,7 +3579,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stopify"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -3613,7 +3613,7 @@ dependencies = [
 
 [[package]]
 name = "stopify-audio"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "claxon",
  "cpal",
@@ -3627,7 +3627,7 @@ dependencies = [
 
 [[package]]
 name = "stopify-core"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3647,7 +3647,7 @@ dependencies = [
 
 [[package]]
 name = "stopify-player"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3658,7 +3658,7 @@ dependencies = [
 
 [[package]]
 name = "stopify-proto"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",

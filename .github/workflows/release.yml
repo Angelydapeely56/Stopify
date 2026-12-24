@@ -88,6 +88,11 @@ jobs:
         run: |
           (cd files && sha256sum -c SHA256SUMS.txt)
           tail -n +2 RELEASE_NOTES.md > notes.md
-          # GitHub adds the list of merged pull requests and the link to all changes.
+          # GitHub adds the list of merged pull requests and the link to all changes, once there is
+          # an earlier release to compare with.
+          changes=()
+          if [ -n "$(gh release list --limit 1)" ]; then
+            changes=(--generate-notes)
+          fi
           gh release create "v$VERSION" files/* --target "$GITHUB_SHA" \
-            --title "Stopify $VERSION" --notes-file notes.md --generate-notes
+            --title "Stopify $VERSION" --notes-file notes.md "${changes[@]}"
