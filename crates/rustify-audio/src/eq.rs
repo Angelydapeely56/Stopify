@@ -1,6 +1,6 @@
 //! Gain staging and the filter bank shared by buffered and streaming output.
 use crate::spectrum::Tap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const EQ_BANDS: usize = 6;
@@ -154,7 +154,6 @@ pub struct EqShared {
     settings: Mutex<(EqConfig, f32)>,
     rate: AtomicU32,
     version: AtomicU64,
-    stabilize: AtomicBool,
     pub(crate) tap: Tap,
 }
 impl Default for EqShared {
@@ -168,15 +167,8 @@ impl EqShared {
             settings: Mutex::new((EqConfig::default(), 0.)),
             rate: AtomicU32::new(48000),
             version: AtomicU64::new(1),
-            stabilize: AtomicBool::new(false),
             tap: Tap::default(),
         }
-    }
-    pub fn set_volume_stabilization(&self, on: bool) {
-        self.stabilize.store(on, Ordering::Relaxed);
-    }
-    pub fn volume_stabilization(&self) -> bool {
-        self.stabilize.load(Ordering::Relaxed)
     }
     pub fn set(&self, enabled: bool, gains: &[f32; EQ_BANDS]) {
         self.configure(EqConfig::basic(enabled, *gains))
@@ -363,15 +355,6 @@ pub(crate) struct EqRuntime {
     limit: f32,
     release: f32,
     capture: bool,
-    stabilize: bool,
-    stab_lp: Vec<f32>,
-    stab_lp_alpha: f32,
-    stab_env: f32,
-    stab_gain: f32,
-    stab_env_attack: f32,
-    stab_env_release: f32,
-    stab_gain_attack: f32,
-    stab_gain_release: f32,
 }
 fn make_fx_channels(fs: f32, channels: usize) -> Vec<EffectChannel> {
     let echo_len = (fs * 0.30).ceil() as usize + 4;
@@ -419,7 +402,6 @@ impl EqRuntime {
         };
         let active_effect = wanted_effect;
         let effect_mix = if active_effect == EqEffect::None { 0. } else { 1. };
-        let stabilize = shared.volume_stabilization();
         let mut rt = Self {
             shared,
             version,
@@ -447,15 +429,6 @@ impl EqRuntime {
             limit: 1.,
             release: 1. - (-1. / (0.100 * fs)).exp(),
             capture: false,
-            stabilize,
-            stab_lp: vec![0.; channels.max(1)],
-            stab_lp_alpha: (1. - (-std::f32::consts::TAU * 200. / fs).exp()).clamp(0.001, 0.99),
-            stab_env: 0.,
-            stab_gain: 1.,
-            stab_env_attack: 1. - (-1. / (0.015 * fs)).exp(),
-            stab_env_release: 1. - (-1. / (0.280 * fs)).exp(),
-            stab_gain_attack: 1. - (-1. / (0.015 * fs)).exp(),
-            stab_gain_release: 1. - (-1. / (0.320 * fs)).exp(),
         };
         rt.update();
         rt.update_fx_coeffs();
@@ -463,7 +436,6 @@ impl EqRuntime {
     }
     pub(crate) fn begin_buffer(&mut self) {
         self.capture = self.shared.tap.requested();
-        self.stabilize = self.shared.volume_stabilization();
         let ver = self.shared.version.load(Ordering::Acquire);
         if ver != self.version {
             // A concurrent UI edit can wait for the next buffer. Audio never waits.
@@ -677,62 +649,6 @@ impl EqRuntime {
         if self.capture {
             self.shared.tap.push(frame);
         }
-        if self.stabilize {
-            // Split at ~200 Hz so bass/kick stay completely full and untouched.
-            // Only compress sudden loud jumps in the mid/high band (e.g. clean -> distorted guitar),
-            // never boosting quiet acoustic sections or silence.
-            let mut sum_sq = 0f32;
-            let ch_count = frame.len().max(1);
-            let alpha = self.stab_lp_alpha;
-            for (c, &x) in frame.iter().enumerate() {
-                let lp = if let Some(s) = self.stab_lp.get_mut(c) {
-                    *s += alpha * (x - *s);
-                    *s
-                } else {
-                    0.
-                };
-                let high = x - lp;
-                sum_sq += high * high;
-            }
-            let high_rms = (sum_sq / ch_count as f32).sqrt();
-            let env_coeff = if high_rms > self.stab_env {
-                self.stab_env_attack
-            } else {
-                self.stab_env_release
-            };
-            self.stab_env += (high_rms - self.stab_env) * env_coeff;
-            const TH: f32 = 0.14;
-            let target_gain = if self.stab_env > TH {
-                (TH / self.stab_env).powf(0.65).clamp(0.40, 1.0)
-            } else {
-                1.0
-            };
-            let g_coeff = if target_gain < self.stab_gain {
-                self.stab_gain_attack
-            } else {
-                self.stab_gain_release
-            };
-            self.stab_gain += (target_gain - self.stab_gain) * g_coeff;
-            let g = self.stab_gain;
-            if g < 0.9995 {
-                for (c, x) in frame.iter_mut().enumerate() {
-                    let lp = self.stab_lp.get(c).copied().unwrap_or(0.);
-                    let high = *x - lp;
-                    *x = lp + high * g;
-                }
-            }
-        } else if (self.stab_gain - 1.0).abs() > 0.0005 {
-            self.stab_gain += (1.0 - self.stab_gain) * self.stab_gain_release;
-            let g = self.stab_gain;
-            for (c, x) in frame.iter_mut().enumerate() {
-                let lp = self.stab_lp.get(c).copied().unwrap_or(0.);
-                let high = *x - lp;
-                *x = lp + high * g;
-            }
-        } else {
-            self.stab_gain = 1.0;
-            self.stab_env = 0.0;
-        }
         for x in frame.iter_mut() {
             *x *= volume;
             peak = peak.max(x.abs());
@@ -743,7 +659,6 @@ impl EqRuntime {
             || self.effect_mix > 0.001
             || self.active_effect != EqEffect::None
             || self.wanted_effect != self.active_effect
-            || self.stabilize
             || self.limit < 1.
             || peak > 1.
         {
@@ -844,50 +759,6 @@ mod tests {
         assert!((perceptual_volume(1.0) - 0.70).abs() < 1e-5);
         assert!(perceptual_volume(0.2) < perceptual_volume(0.5));
         assert!(perceptual_volume(0.5) < perceptual_volume(1.0));
-    }
-
-    #[test]
-    fn volume_stabilization_evens_loud_and_quiet_sections() {
-        let eq = Arc::new(EqShared::new());
-        eq.set_volume_stabilization(true);
-        let mut rt = EqRuntime::new(eq, 48000., 2);
-
-        // 1. Quiet clean mid/high (1 kHz @ 0.08) stays completely untouched.
-        let mut quiet_out = 0f32;
-        for n in 0..24000 {
-            let s = 0.08 * (std::f32::consts::TAU * 1000. * n as f32 / 48000.).sin();
-            let mut f = [s, s];
-            rt.frame(&mut f, 1.0);
-            if n >= 20000 {
-                quiet_out = quiet_out.max(f[0].abs());
-            }
-        }
-        assert!((quiet_out - 0.08).abs() < 0.002, "quiet clean part should stay untouched: {quiet_out}");
-
-        // 2. Loud distorted mid/high (1 kHz @ 0.75) gets smoothly tamed down.
-        let mut loud_out = 0f32;
-        for n in 0..24000 {
-            let s = 0.75 * (std::f32::consts::TAU * 1000. * n as f32 / 48000.).sin();
-            let mut f = [s, s];
-            rt.frame(&mut f, 1.0);
-            if n >= 20000 {
-                loud_out = loud_out.max(f[0].abs());
-            }
-        }
-        assert!(loud_out < 0.50, "loud mid/high should be tamed: {loud_out}");
-        assert!(loud_out > 0.28, "loud mid/high should still have punch: {loud_out}");
-
-        // 3. Bass (60 Hz @ 0.6) stays full and is NOT ducked down like mid/high.
-        let mut bass_out = 0f32;
-        for n in 0..48000 {
-            let s = 0.60 * (std::f32::consts::TAU * 60. * n as f32 / 48000.).sin();
-            let mut f = [s, s];
-            rt.frame(&mut f, 1.0);
-            if n >= 44000 {
-                bass_out = bass_out.max(f[0].abs());
-            }
-        }
-        assert!(bass_out > 0.54, "bass should remain full and untouched: {bass_out}");
     }
 
     #[test]
