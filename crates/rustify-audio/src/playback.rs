@@ -933,7 +933,7 @@ impl Player {
                     output[i * out_ch + c] = s0 + (s1 - s0) * frac;
                 }
                 let out = &mut output[i * out_ch..(i + 1) * out_ch];
-                fx.frame(out, level * fade);
+                fx.frame(out, crate::eq::perceptual_volume(level) * fade);
                 splice.frame(out);
                 frame += 1;
             }
@@ -1096,7 +1096,7 @@ impl Player {
                     (fade - fade_step).max(target)
                 };
                 level += (volume - level).clamp(-fade_step, fade_step);
-                fx.frame(frame, level * fade);
+                fx.frame(frame, crate::eq::perceptual_volume(level) * fade);
                 if std::mem::take(&mut join) {
                     splice.join(frame);
                 }

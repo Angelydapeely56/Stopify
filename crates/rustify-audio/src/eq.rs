@@ -1,6 +1,6 @@
 //! Gain staging and the filter bank shared by buffered and streaming output.
 use crate::spectrum::Tap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const EQ_BANDS: usize = 6;
@@ -154,6 +154,7 @@ pub struct EqShared {
     settings: Mutex<(EqConfig, f32)>,
     rate: AtomicU32,
     version: AtomicU64,
+    stabilize: AtomicBool,
     pub(crate) tap: Tap,
 }
 impl Default for EqShared {
@@ -167,8 +168,15 @@ impl EqShared {
             settings: Mutex::new((EqConfig::default(), 0.)),
             rate: AtomicU32::new(48000),
             version: AtomicU64::new(1),
+            stabilize: AtomicBool::new(false),
             tap: Tap::default(),
         }
+    }
+    pub fn set_volume_stabilization(&self, on: bool) {
+        self.stabilize.store(on, Ordering::Relaxed);
+    }
+    pub fn volume_stabilization(&self) -> bool {
+        self.stabilize.load(Ordering::Relaxed)
     }
     pub fn set(&self, enabled: bool, gains: &[f32; EQ_BANDS]) {
         self.configure(EqConfig::basic(enabled, *gains))
@@ -313,6 +321,21 @@ struct EffectChannel {
     hold_v: f32,
 }
 
+/// Converts a linear UI slider value (`0.0..=1.0`) to a quieter perceptual amplitude gain.
+/// Gives smooth, quiet control across the whole slider:
+/// 100% -> 0.70 (-3.1 dB), 50% -> 0.124 (-18.1 dB), 30% -> 0.034 (-29.3 dB), 10% -> 0.002 (-53 dB).
+#[inline]
+pub fn perceptual_volume(volume: f32) -> f32 {
+    let v = volume.max(0.0);
+    if v <= 0.0001 {
+        0.0
+    } else if v <= 1.0 {
+        v.powf(2.5) * 0.70
+    } else {
+        v * 0.70
+    }
+}
+
 pub(crate) struct EqRuntime {
     shared: Arc<EqShared>,
     version: u64,
@@ -340,6 +363,13 @@ pub(crate) struct EqRuntime {
     limit: f32,
     release: f32,
     capture: bool,
+    stabilize: bool,
+    stab_env: f32,
+    stab_gain: f32,
+    stab_env_attack: f32,
+    stab_env_release: f32,
+    stab_gain_attack: f32,
+    stab_gain_release: f32,
 }
 fn make_fx_channels(fs: f32, channels: usize) -> Vec<EffectChannel> {
     let echo_len = (fs * 0.30).ceil() as usize + 4;
@@ -387,6 +417,7 @@ impl EqRuntime {
         };
         let active_effect = wanted_effect;
         let effect_mix = if active_effect == EqEffect::None { 0. } else { 1. };
+        let stabilize = shared.volume_stabilization();
         let mut rt = Self {
             shared,
             version,
@@ -414,6 +445,13 @@ impl EqRuntime {
             limit: 1.,
             release: 1. - (-1. / (0.100 * fs)).exp(),
             capture: false,
+            stabilize,
+            stab_env: 0.16,
+            stab_gain: 1.,
+            stab_env_attack: 1. - (-1. / (0.035 * fs)).exp(),
+            stab_env_release: 1. - (-1. / (0.450 * fs)).exp(),
+            stab_gain_attack: 1. - (-1. / (0.060 * fs)).exp(),
+            stab_gain_release: 1. - (-1. / (0.650 * fs)).exp(),
         };
         rt.update();
         rt.update_fx_coeffs();
@@ -421,6 +459,7 @@ impl EqRuntime {
     }
     pub(crate) fn begin_buffer(&mut self) {
         self.capture = self.shared.tap.requested();
+        self.stabilize = self.shared.volume_stabilization();
         let ver = self.shared.version.load(Ordering::Acquire);
         if ver != self.version {
             // A concurrent UI edit can wait for the next buffer. Audio never waits.
@@ -634,6 +673,41 @@ impl EqRuntime {
         if self.capture {
             self.shared.tap.push(frame);
         }
+        if self.stabilize {
+            let mut sum_sq = 0f32;
+            for x in frame.iter() {
+                sum_sq += *x * *x;
+            }
+            let rms = (sum_sq / frame.len().max(1) as f32).sqrt();
+            let env_coeff = if rms > self.stab_env {
+                self.stab_env_attack
+            } else {
+                self.stab_env_release
+            };
+            self.stab_env += (rms - self.stab_env) * env_coeff;
+            // Smoothly pull loud sections down and lift quiet sections up without boosting silence.
+            let target_gain = if self.stab_env > 0.008 {
+                (0.16 / self.stab_env).clamp(0.28, 2.2)
+            } else {
+                1.0
+            };
+            let g_coeff = if target_gain < self.stab_gain {
+                self.stab_gain_attack
+            } else {
+                self.stab_gain_release
+            };
+            self.stab_gain += (target_gain - self.stab_gain) * g_coeff;
+            for x in frame.iter_mut() {
+                *x *= self.stab_gain;
+            }
+        } else if (self.stab_gain - 1.0).abs() > 0.0005 {
+            self.stab_gain += (1.0 - self.stab_gain) * self.stab_gain_attack;
+            for x in frame.iter_mut() {
+                *x *= self.stab_gain;
+            }
+        } else {
+            self.stab_gain = 1.0;
+        }
         for x in frame.iter_mut() {
             *x *= volume;
             peak = peak.max(x.abs());
@@ -644,6 +718,7 @@ impl EqRuntime {
             || self.effect_mix > 0.001
             || self.active_effect != EqEffect::None
             || self.wanted_effect != self.active_effect
+            || self.stabilize
             || self.limit < 1.
             || peak > 1.
         {
@@ -733,6 +808,46 @@ mod tests {
                 assert_eq!(s, frame[0]);
             }
         }
+    }
+
+    #[test]
+    fn perceptual_volume_is_quieter_and_monotonic() {
+        assert_eq!(perceptual_volume(0.0), 0.0);
+        assert!(perceptual_volume(0.1) < 0.005);
+        assert!(perceptual_volume(0.3) < 0.05);
+        assert!(perceptual_volume(0.5) < 0.15);
+        assert!((perceptual_volume(1.0) - 0.70).abs() < 1e-5);
+        assert!(perceptual_volume(0.2) < perceptual_volume(0.5));
+        assert!(perceptual_volume(0.5) < perceptual_volume(1.0));
+    }
+
+    #[test]
+    fn volume_stabilization_evens_loud_and_quiet_sections() {
+        let eq = Arc::new(EqShared::new());
+        eq.set_volume_stabilization(true);
+        let mut rt = EqRuntime::new(eq, 48000., 2);
+        let mut loud_out = 0f32;
+        for n in 0..48000 {
+            let s = 0.8 * (n as f32 * 0.05).sin();
+            let mut f = [s, s];
+            rt.frame(&mut f, 1.0);
+            if n >= 44000 {
+                loud_out = loud_out.max(f[0].abs());
+            }
+        }
+        let mut quiet_out = 0f32;
+        for n in 0..144000 {
+            let s = 0.05 * (n as f32 * 0.05).sin();
+            let mut f = [s, s];
+            rt.frame(&mut f, 1.0);
+            if n >= 140000 {
+                quiet_out = quiet_out.max(f[0].abs());
+            }
+        }
+        // Raw ratio is 16:1 (0.8 / 0.05); stabilized ratio should be much closer.
+        assert!(loud_out < 0.55, "loud section should be attenuated: {loud_out}");
+        assert!(quiet_out > 0.07, "quiet section should be boosted: {quiet_out}");
+        assert!(loud_out / quiet_out < 4.5, "ratio should be stabilized: {loud_out} / {quiet_out}");
     }
 
     #[test]

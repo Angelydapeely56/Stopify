@@ -572,6 +572,8 @@ pub struct Extras {
     #[serde(default)]
     pub blocked_artists: Vec<String>,
     pub eq_enabled: bool,
+    #[serde(default = "default_true")]
+    pub volume_stabilization: bool,
     #[serde(default = "flat_eq")]
     pub eq_gains: [f32; EQ_BANDS],
     pub eq_preset: usize,
@@ -607,6 +609,9 @@ pub struct Extras {
 }
 fn normal_size() -> usize {
     1
+}
+fn default_true() -> bool {
+    true
 }
 fn flat_eq() -> [f32; EQ_BANDS] {
     [0.0; EQ_BANDS]
