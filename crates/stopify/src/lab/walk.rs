@@ -2403,3 +2403,29 @@ async fn custom_controls() {
         assert_eq!(closed.open_pane, Pane::None);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn enlarge_artwork() {
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "flat")] {
+        let mut w = Walk::new(SMALL).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        for (kind, id) in [("album", "water"), ("playlist", "m_rain"), ("artist", "vera")] {
+            let route = Route::item(&format!("spotify:{kind}:{id}"));
+            w.go(route.clone()).await;
+            w.click("Enlarge artwork");
+            w.wait().await;
+            assert!(w.desk().v.enlarged_art.is_some(), "{tag} {kind}");
+            w.save(&format!("photo-{tag}-{kind}"));
+            match kind {
+                "album" => w.tap(Key::Escape),
+                "playlist" => w.click("Close artwork"),
+                _ => w.press(vec2(380., 270.)),
+            }
+            w.wait().await;
+            assert!(w.desk().v.enlarged_art.is_none());
+            assert!(w.desk().route == route);
+        }
+    }
+}

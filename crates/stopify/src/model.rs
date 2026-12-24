@@ -869,6 +869,7 @@ pub struct View {
     /// The button the player menu grows from, also used by the expanded player.
     pub more: Rect,
     pub settings_find: settings::Find,
+    pub enlarged_art: Option<ImageSet>,
     pub local_filter: String,
     pub pane: Pane,
     pub last_pane: Pane,

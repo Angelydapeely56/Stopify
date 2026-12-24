@@ -313,6 +313,10 @@ impl Desk {
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
         #[cfg(feature = "lab")]
         self.lab_keys(ctx);
+        if self.v.enlarged_art.is_some() {
+            self.artwork_view(ctx);
+            return;
+        }
         let show_news = self.begin(ctx);
         css::set_skin(self.extra.skin.unwrap_or_default());
         css::set_preset(&self.extra.theme);
