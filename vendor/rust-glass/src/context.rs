@@ -429,27 +429,6 @@ impl Context {
         self.paint.light_glass = self.quality == crate::Quality::Reduced;
     }
 
-    /// Start a virtual desktop larger than the visible window. Hit testing on
-    /// the previous frame already ran in window coordinates.
-    pub fn begin_viewport(&mut self, size: Vec2, pan: Vec2) {
-        self.screen = Rect::from_min_size(Vec2::ZERO, size);
-        self.input.pointer = self.input.pointer.map(|p| p + pan);
-        self.input.press_origin += pan;
-    }
-
-    /// Return drawn geometry, next-frame hit targets and accessibility bounds
-    /// to window coordinates. Native chrome and toasts are painted afterwards.
-    pub fn end_viewport(&mut self, window: Rect, pan: Vec2) {
-        self.screen = window;
-        if pan == Vec2::ZERO { return; }
-        self.input.pointer = self.input.pointer.map(|p| p - pan);
-        self.input.press_origin -= pan;
-        self.paint.translate_content(-pan);
-        for h in &mut self.hits { h.rect = h.rect.translate(-pan); }
-        for n in &mut self.access.nodes { n.rect = n.rect.translate(-pan); }
-        self.ime_area = self.ime_area.map(|r| r.translate(-pan));
-    }
-
     // ----- frame -----
 
     /// Starts a frame of `size` points at `pixels_per_point`, `time` seconds after

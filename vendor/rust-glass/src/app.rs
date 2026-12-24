@@ -100,8 +100,6 @@ pub trait App {
     /// How much larger than usual the interface is drawn. It stops where the window
     /// would have less room than [`Options::min_size`].
     fn zoom(&self) -> f32 { 1.0 }
-    /// Allow a scrollable UI to exceed the minimum layout size.
-    fn pans_at_high_zoom(&self) -> bool { false }
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
@@ -335,11 +333,11 @@ fn frames_the_surface_does_not_pace_are_limited() {
 }
 
 /// Pixels per point of a window of `size` pixels, with the zoom of the app as far as it leaves
-/// the window `min` points.
+/// the window `min` points. A tiled window can be smaller than allowed, and shrinks what it shows.
 fn pixels_per_point(size: PhysicalSize<u32>, scale: f64, zoom: f32, min: (f32, f32)) -> f32 {
     let scale = scale as f32;
     let room = (size.width as f32 / min.0).min(size.height as f32 / min.1) / scale;
-    scale * zoom.min(room.max(1.0))
+    scale * zoom.min(room.max(0.5))
 }
 
 #[test]
@@ -348,7 +346,8 @@ fn zoom_leaves_room_for_the_smallest_window() {
     assert_eq!(ppp(1520, 1080, 1.0, 1.5), 1.5);
     assert_eq!(ppp(1520, 1080, 1.0, 3.0), 2.0);
     assert_eq!(ppp(1520, 1080, 2.0, 1.5), 2.0, "no room, and the scale of the display stays");
-    assert_eq!(ppp(400, 300, 1.0, 1.0), 1.0, "a tiled window can be smaller than allowed");
+    assert_eq!(ppp(608, 432, 1.0, 1.0), 0.8, "a tiled window can be smaller than allowed");
+    assert_eq!(ppp(100, 100, 1.0, 1.0), 0.5, "but it stays readable");
     assert_eq!(ppp(400, 300, 1.0, 0.5), 0.5);
 }
 
@@ -611,11 +610,7 @@ impl<A: App> Host<A> {
 
         if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
         let scale = live.window.scale_factor();
-        let ppp = if self.app.pans_at_high_zoom() {
-            scale as f32 * self.app.zoom()
-        } else {
-            pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size)
-        };
+        let ppp = pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size);
         let size = vec2(width as f32, height as f32) / ppp;
         let mut events = std::mem::take(&mut self.events);
         // A new scale moves everything under a pointer that rests.
@@ -937,11 +932,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         }
         let ppp = self.live.as_ref().map_or(1.0, |l| {
             let (size, scale) = (l.window.inner_size(), l.window.scale_factor());
-            if self.app.pans_at_high_zoom() {
-                scale * f64::from(self.app.zoom())
-            } else {
-                pixels_per_point(size, scale, self.app.zoom(), self.options.min_size).into()
-            }
+            pixels_per_point(size, scale, self.app.zoom(), self.options.min_size).into()
         });
         let mut dirty = true;
         let label = match &ev {

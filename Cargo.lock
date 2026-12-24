@@ -3195,105 +3195,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustify"
-version = "0.1.8"
-dependencies = [
- "base64 0.22.1",
- "block2 0.6.2",
- "flate2",
- "futures-util",
- "image",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-media-player",
- "protobuf",
- "protobuf-codegen",
- "reqwest",
- "ring",
- "rquickjs",
- "rust-glass",
- "rust_h264",
- "rustify-core",
- "rustify-player",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "uuid",
- "windows",
- "windows-registry",
- "winresource",
- "zbus",
-]
-
-[[package]]
-name = "rustify-audio"
-version = "0.1.8"
-dependencies = [
- "claxon",
- "cpal",
- "futures",
- "lewton",
- "libc",
- "pulseaudio",
- "serde",
- "symphonia",
-]
-
-[[package]]
-name = "rustify-cli"
-version = "0.1.8"
-dependencies = [
- "rustify-audio",
- "rustify-core",
- "rustify-player",
- "rustify-proto",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-core"
-version = "0.1.8"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "quick-xml",
- "reqwest",
- "ring",
- "rustify-audio",
- "rustify-proto",
- "security-framework",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "rustify-player"
-version = "0.1.8"
-dependencies = [
- "rustify-audio",
- "rustify-core",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rustify-proto"
-version = "0.1.8"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "rustix"
 version = "0.38.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3675,6 +3576,93 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stopify"
+version = "0.1.8"
+dependencies = [
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "flate2",
+ "futures-util",
+ "image",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-media-player",
+ "protobuf",
+ "protobuf-codegen",
+ "reqwest",
+ "ring",
+ "rquickjs",
+ "rust-glass",
+ "rust_h264",
+ "serde",
+ "serde_json",
+ "stopify-core",
+ "stopify-player",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+ "windows",
+ "windows-registry",
+ "winresource",
+ "zbus",
+]
+
+[[package]]
+name = "stopify-audio"
+version = "0.1.8"
+dependencies = [
+ "claxon",
+ "cpal",
+ "futures",
+ "lewton",
+ "libc",
+ "pulseaudio",
+ "serde",
+ "symphonia",
+]
+
+[[package]]
+name = "stopify-core"
+version = "0.1.8"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "quick-xml",
+ "reqwest",
+ "ring",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "stopify-audio",
+ "stopify-proto",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "stopify-player"
+version = "0.1.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "stopify-audio",
+ "stopify-core",
+ "tokio",
+]
+
+[[package]]
+name = "stopify-proto"
+version = "0.1.8"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "strict-num"

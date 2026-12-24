@@ -178,41 +178,6 @@ impl Paint {
         }
     }
 
-    /// Move the content drawn so far before drawing fixed window controls.
-    pub fn translate_content(&mut self, offset: Vec2) {
-        let d = offset * self.ppp;
-        let shift = |r: &mut [f32; 4]| {
-            r[0] += d.x;
-            r[1] += d.y;
-            r[2] += d.x;
-            r[3] += d.y;
-        };
-        for layer in &mut self.layers {
-            for s in &mut layer.shapes {
-                shift(&mut s.rect);
-                shift(&mut s.clip);
-                if s.kind == GLYPH && s.radius[1] > 0. {
-                    s.radius[0] += d.x;
-                }
-            }
-            for (g, _) in &mut layer.glasses {
-                shift(&mut g.bounds);
-                shift(&mut g.clip);
-                g.origin[0] += d.x;
-                g.origin[1] += d.y;
-                g.glow_pos[0] += d.x;
-                g.glow_pos[1] += d.y;
-            }
-        }
-        for g in &mut self.data.gshapes {
-            g.center[0] += d.x;
-            g.center[1] += d.y;
-        }
-        for m in &mut self.data.masks {
-            shift(&mut m.rect);
-        }
-    }
-
     /// Concatenate layers in the given order.
     pub fn flatten(&mut self, order: &[usize]) {
         let d = &mut self.data;

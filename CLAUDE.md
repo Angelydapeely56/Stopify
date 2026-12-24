@@ -1,7 +1,7 @@
 # Stopify
 
-A native Spotify client in Rust. The app was called Rustify, and its crates, program file and
-folders still are.
+A native Spotify client in Rust, with its own interface and no web page inside. `LICENSE` and the
+`NOTICE.md` files name whose work it builds on; those lines have to stay.
 
 ## Releases
 

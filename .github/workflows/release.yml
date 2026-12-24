@@ -9,8 +9,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/package-windows.ps1
-      - crates/rustify/src/setup.rs
-      - crates/rustify/src/setup/**
+      - crates/stopify/src/setup.rs
+      - crates/stopify/src/setup/**
 
 permissions:
   contents: read
@@ -57,9 +57,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test --locked -p rustify
+        run: cargo test --locked -p stopify
       - name: Build
-        run: cargo build --locked --release -p rustify
+        run: cargo build --locked --release -p stopify
       - name: Package
         shell: pwsh
         run: ./scripts/package-windows.ps1
