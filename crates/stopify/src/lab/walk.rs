@@ -2415,7 +2415,11 @@ async fn enlarge_artwork() {
             let route = Route::item(&format!("spotify:{kind}:{id}"));
             w.go(route.clone()).await;
             w.click("Enlarge artwork");
+            w.frames(5);
+            assert!(w.desk().v.enlarged_art.is_some());
+            w.save(&format!("opening-{tag}-{kind}"));
             w.wait().await;
+            assert!(w.find("More controls").is_some(), "the page stays visible");
             assert!(w.desk().v.enlarged_art.is_some(), "{tag} {kind}");
             w.save(&format!("photo-{tag}-{kind}"));
             match kind {
@@ -2423,6 +2427,7 @@ async fn enlarge_artwork() {
                 "playlist" => w.click("Close artwork"),
                 _ => w.press(vec2(380., 270.)),
             }
+            assert!(w.desk().v.enlarged_art.as_ref().is_some_and(|p| p.closing.is_some()));
             w.wait().await;
             assert!(w.desk().v.enlarged_art.is_none());
             assert!(w.desk().route == route);

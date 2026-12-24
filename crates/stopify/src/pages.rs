@@ -597,12 +597,12 @@ impl Desk {
         if !self.morph_hides_hero(ui.ctx.time) {
             self.cover(ui, a, art, round, fallback);
             if !self.v.rendering_old {
-                self.artwork_button(ui, a, art);
+                self.artwork_button(ui, a, art, round, false);
             }
         }
     }
 
-    pub fn artwork_button(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet) {
+    pub fn artwork_button(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet, round: bool, gallery: bool) {
         if art.sources.is_empty() || !ui.clip.intersects(&a) {
             return;
         }
@@ -615,30 +615,56 @@ impl Desk {
             p.icon(b.center(), 22., Icon::ArrowsOut, WHITE.fade(alpha));
         }
         if r.clicked() {
-            self.v.enlarged_art = Some(art.clone());
+            self.v.enlarged_art = Some(ArtworkPreview {
+                art: art.clone(), source: a, round, gallery, opened: ui.ctx.time, closing: None,
+            });
             ui.ctx.set_focus(None);
             ui.ctx.request_repaint();
         }
     }
 
-    /// Show the uncropped source without drawing or interacting with the page behind it.
     pub fn artwork_view(&mut self, ctx: &mut Context) {
-        let Some(art) = self.v.enlarged_art.take() else { return };
+        let Some(mut view) = self.v.enlarged_art.take() else { return };
         let screen = ctx.screen;
-        let layer = ctx.layer(Id::new("artwork-view"), Order::Modal);
+        let now = ctx.time;
+        let t = match view.closing {
+            Some((start, from)) => from * (1. - stage::phase(now, start, 0.20)),
+            None if ctx.theme.reduce_motion => 1.,
+            None => stage::phase(now, view.opened, 0.28),
+        };
+        if view.closing.is_some() && (ctx.theme.reduce_motion || t <= 0.001) {
+            ctx.request_repaint();
+            return;
+        }
+        if t < 1. || view.closing.is_some() {
+            ctx.request_repaint();
+        }
+        let src = view.source;
+        let side = if view.gallery {
+            screen.height() * 0.64
+        } else {
+            (src.width() * 2.55).min(screen.height() * 0.46).max(src.width() * 1.55)
+        }.min(screen.height() - 112.).min(screen.width() - 86.);
+        let dest = if view.gallery {
+            Rect::from_center_size(screen.center(), Vec2::splat(side))
+        } else {
+            rect(src.right() + src.width() * 0.32, src.top(), side, side)
+        }.clamp_inside(screen.shrink2(vec2(42., 56.)));
+        let layer = ctx.layer(Id::new("artwork-view"), Order::Popup);
         let mut ui = Ui::new(ctx, layer, Id::new("photo"), screen);
-        ui.painter().fill(screen, 0., Color::hex(0x09090b));
-        let area = screen.shrink2(vec2(54., 16.));
-        self.cover_plain(&mut ui, area, &art, Icon::Photo);
-        let button = rect(screen.right() - 50., screen.top() + 42., 38., 38.);
+        ui.painter().fill(screen, 0., Color::black(0.31 * t));
+        let area = self.preview_picture(&mut ui, &view, dest, t);
         let dismiss = ui.interact(ui.make_id("dismiss"), screen, Sense::Click);
+        let button = Rect::from_center_size(area.max - vec2(0., area.height()), Vec2::splat(32.));
+        ui.opacity = t;
+        ui.painter().fill(button, Corner::Capsule, Color::black(0.82));
         let close = icon(&mut ui, "close", button, Icon::Close, tr("Close artwork"), false);
-        if close || dismiss.clicked() || ui.ctx.input.take_key(Key::Escape) || ui.ctx.input.take_back() {
+        if view.closing.is_none() && (close || dismiss.clicked() || ui.ctx.input.take_key(Key::Escape) || ui.ctx.input.take_back()) {
+            view.closing = Some((now, t));
             ui.ctx.set_focus(None);
             ui.ctx.request_repaint();
-        } else {
-            self.v.enlarged_art = Some(art);
         }
+        self.v.enlarged_art = Some(view);
     }
 
     /// Cover, name, facts and actions within the height of the cover.

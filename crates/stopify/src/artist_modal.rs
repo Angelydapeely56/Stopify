@@ -488,7 +488,7 @@ impl Desk {
                     }
                     ui.clip = saved;
                     if !closing {
-                        self.artwork_button(ui, img_area, &images[m.gallery]);
+                        self.artwork_button(ui, img_area, &images[m.gallery], false, true);
                     }
                 } else {
                     spinner(ui, img_area.center(), t);

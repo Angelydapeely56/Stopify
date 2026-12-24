@@ -250,6 +250,15 @@ pub enum Transition {
 pub const MORPH_DURATION: f64 = 0.26;
 pub const PAGE_FADE: f64 = 0.26;
 pub const SPINNER_FADE: f64 = 0.26;
+pub struct ArtworkPreview {
+    pub art: ImageSet,
+    pub source: Rect,
+    pub round: bool,
+    pub gallery: bool,
+    pub opened: f64,
+    pub closing: Option<(f64, f32)>,
+}
+
 #[derive(Clone)]
 pub struct CoverMorph {
     pub art: ImageSet,
@@ -869,7 +878,7 @@ pub struct View {
     /// The button the player menu grows from, also used by the expanded player.
     pub more: Rect,
     pub settings_find: settings::Find,
-    pub enlarged_art: Option<ImageSet>,
+    pub enlarged_art: Option<ArtworkPreview>,
     pub local_filter: String,
     pub pane: Pane,
     pub last_pane: Pane,

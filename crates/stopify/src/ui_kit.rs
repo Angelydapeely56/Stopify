@@ -1478,6 +1478,31 @@ impl Desk {
         self.cover_ex(ui, a, art, round, fallback, true, alpha_mul, shade)
     }
 
+    pub fn preview_picture(&mut self, ui: &mut Ui, view: &ArtworkPreview, dest: Rect, t: f32) -> Rect {
+        // Request one size for the whole animation, even while the frame grows.
+        let loaded = self.art.picture(ui.ctx, &self.jobs, &view.art, dest.width(), self.extra.artwork);
+        let aspect = loaded.map_or(1., |(_, _, ratio)| ratio.max(0.01));
+        let fit = |area: Rect| Rect::from_center_size(area.center(),
+            vec2(area.width().min(area.height() * aspect), area.height().min(area.width() / aspect)));
+        let start = if view.gallery { fit(view.source) } else { view.source };
+        let frame = start.lerp(&fit(dest), t);
+        let radius = if view.round { start.width() * 0.5 } else { cover_radius(start.width()) };
+        let corner = radius + (14. - radius) * t;
+        let mut p = ui.painter();
+        p.shadow(frame, corner, 26., Color::black(0.52 * t));
+        if let Some((id, _, _)) = loaded {
+            let ratio = frame.width() / frame.height();
+            let w = (ratio / aspect).min(1.);
+            let h = (aspect / ratio).min(1.);
+            p.image(frame, corner, id, rect((1. - w) * 0.5, (1. - h) * 0.5, w, h), WHITE);
+        } else {
+            p.fill(frame, corner, Color::hex(0x28272f));
+            p.icon(frame.center(), 36., Icon::Photo, MUTED);
+        }
+        p.stroke(frame, corner, 1., Color::white(0.15 * t));
+        frame
+    }
+
     /// Fits the whole image inside `area` preserving its real aspect ratio,
     /// with sharp square corners and no shadow (black letterbox bars show
     /// around it). Used by the artist gallery.

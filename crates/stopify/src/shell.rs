@@ -313,10 +313,8 @@ impl Desk {
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
         #[cfg(feature = "lab")]
         self.lab_keys(ctx);
-        if self.v.enlarged_art.is_some() {
-            self.artwork_view(ctx);
-            return;
-        }
+        // Keep the live page behind the preview, but never click through it.
+        let preview_input = self.v.enlarged_art.is_some().then(|| std::mem::take(&mut ctx.input));
         let show_news = self.begin(ctx);
         css::set_skin(self.extra.skin.unwrap_or_default());
         css::set_preset(&self.extra.theme);
@@ -337,6 +335,10 @@ impl Desk {
             self.layout(ctx)
         }
         self.overlays(ctx, show_news);
+        if let Some(input) = preview_input {
+            ctx.input = input;
+            self.artwork_view(ctx);
+        }
         // Task Manager can terminate us without a shutdown event.
         let changed = !cfg!(test) && self.v.snapshot_ready && (self.prefs.volume != self.local.volume
             || (self.local.context_uri != stopify_core::dj::URI
