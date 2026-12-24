@@ -133,6 +133,9 @@ pub struct HomeChip {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct HomeSection {
+    /// Stays the same in every language. Empty in pages saved before it was read.
+    #[serde(default)]
+    pub uri: String,
     pub title: String,
     pub subtitle: String,
     pub cards: Vec<Card>,
@@ -1210,6 +1213,7 @@ pub fn parse_home(v: &Value) -> HomeData {
             }
             if !cards.is_empty() {
                 sections.push(HomeSection {
+                    uri: section.get("uri").and_then(Value::as_str).unwrap_or_default().into(),
                     title,
                     subtitle,
                     cards,

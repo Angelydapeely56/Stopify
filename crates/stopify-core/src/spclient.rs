@@ -8,7 +8,7 @@ use crate::proto::{
 use serde_json::Value;
 use stopify_proto::endpoints::*;
 use stopify_proto::{DESKTOP_VERSION, USER_AGENT as DESKTOP_USER_AGENT};
-use stopify_audio::GrowingAudio;
+use stopify_audio::{GrowingAudio, Loudness};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -265,6 +265,33 @@ impl Drop for FailOnDrop {
     fn drop(&mut self) {
         self.0.fail("download cancelled");
     }
+}
+
+fn known_loudness() -> &'static Mutex<HashMap<String, Loudness>> {
+    static KNOWN: OnceLock<Mutex<HashMap<String, Loudness>>> = OnceLock::new();
+    KNOWN.get_or_init(Default::default)
+}
+
+/// How loud a song is, once its files were looked up or it was measured.
+pub fn loudness(uri: &str) -> Option<Loudness> {
+    known_loudness().lock().ok()?.get(uri).copied()
+}
+
+pub fn remember_loudness(uri: &str, loudness: Loudness) {
+    if let Ok(mut known) = known_loudness().lock() {
+        known.insert(uri.into(), loudness);
+    }
+}
+
+/// Spotify's own measurement of a song: loudness in dB, then the true peak in dB.
+fn parse_loudness(raw: &[u8]) -> Option<Loudness> {
+    let fields = parse_fields(raw).ok()?;
+    let float = |num| {
+        let field = fields.iter().find(|f| f.num == num && f.wire == 5)?;
+        Some(f32::from_le_bytes(field.bytes.try_into().ok()?))
+    };
+    let lufs = float(1)?;
+    Loudness::new(lufs, 10f32.powf(float(2).unwrap_or(0.) / 20.)).filter(|_| lufs < 0.)
 }
 
 fn engine_error(e: impl std::fmt::Display) -> SpotifyError {
@@ -802,6 +829,9 @@ impl SpClient {
         let raw = self.extended_metadata(&[track_uri], 5).await?;
         let value_fields = parse_fields(extension_value(&raw)?)?;
 
+        if let Some(loudness) = first_bytes(&value_fields, 2).and_then(parse_loudness) {
+            remember_loudness(track_uri, loudness);
+        }
         let mut out = Vec::new();
         for field in value_fields {
             if field.num != 1 || field.wire != 2 {

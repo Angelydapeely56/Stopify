@@ -243,7 +243,6 @@ impl Desk {
         if std::mem::take(&mut extra.no_sweep) {
             extra.lyric_mode = LyricMode::Line;
         }
-        let discord_migrated = extra.migrate_discord_default();
         let search_history_migrated = !extra.search_history_v2;
         if search_history_migrated {
             extra.local_recent.clear();
@@ -295,6 +294,7 @@ impl Desk {
         player.set_volume(prefs.volume);
         player.send(PlayerCommand::SkipDjSpeech(extra.skip_dj_speech));
         player.equalizer().configure(extra.eq_config());
+        extra.apply_sound(&player);
         player.send(PlayerCommand::SetOutput(extra.output.clone()));
         player.set_auto_advance(prefs.auto_advance);
         player.set_blocked_artists(extra.blocked_artists.clone());
@@ -320,6 +320,7 @@ impl Desk {
             } else {
                 cached_access
             },
+            history_log: connect::History::spawn(s.clone(), player.clone(), extra.connect_id.clone(), !extra.no_history && !cfg!(test)),
             connect: connect::Receiver::spawn(
                 s,
                 jobs.clone(),
@@ -339,7 +340,6 @@ impl Desk {
             extra,
             downloads,
             download: None,
-            presence: None,
             route: Route::home(),
             pages: Pages::new(),
             loading: HashMap::new(),
@@ -361,14 +361,11 @@ impl Desk {
             lab: Default::default(),
         };
         d.v.connect = d.connect.snapshot();
-        if language_first || discord_migrated || new_id || search_history_migrated {
+        if language_first || new_id || search_history_migrated {
             d.save();
         }
         if !cfg!(test) {
             d.jobs.dj_access();
-        }
-        if d.extra.discord && !cfg!(test) {
-            d.presence = discord::spawn()
         }
         for r in [
             Route::home(),
@@ -545,15 +542,13 @@ impl Desk {
         // same account, just like closing and reopening the app.
         self.save();
         self.extensions.close();
+        self.history_log.close();
         self.connect.close();
         self.player.stop();
         // It would go on with the old login and the old proxy, and nobody would save its result.
         if let Some(download) = self.download.take() {
             download.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             ctx.toast(Some(Icon::Info), tr("Download canceled"))
-        }
-        if let Some(p) = self.presence.take() {
-            p.clear()
         }
         self.movie.clear(ctx);
         self.art.clear(ctx);
@@ -1373,38 +1368,6 @@ impl Desk {
         }
         self.scan()
     }
-    pub fn sync_discord(&mut self) {
-        if !self.extra.discord {
-            return;
-        }
-        let Some(p) = &self.presence else { return };
-        let a = &self.audio;
-        // Discord can show an elapsed timer even for a timestamp-free Listening activity.
-        if let Some(t) = a.now_playing.as_ref().filter(|_| a.playing && !a.paused) {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64
-                - a.position_ms as i64;
-            if self
-                .v
-                .last_presence
-                .as_ref()
-                .is_some_and(|(u, s)| *u == t.uri && (s - stamp).abs() < 1100)
-            {
-                return;
-            }
-            self.v.last_presence = Some((t.uri.clone(), stamp));
-            let duration = if a.duration_ms > 0 {
-                a.duration_ms
-            } else {
-                t.duration_ms
-            };
-            p.set(discord::DiscordActivity::for_track(t, a.position_ms, duration));
-        } else if self.v.last_presence.take().is_some() {
-            p.clear()
-        }
-    }
     pub fn sync_tray(&mut self) {
         let a = &self.audio;
         let tip = match a.now_playing.as_ref().filter(|_| a.playing || a.paused) {
@@ -2125,7 +2088,6 @@ impl Desk {
             self.v.finished = self.local.finished_serial;
             self.v.seek = None
         }
-        self.sync_discord();
         self.sync_tray();
         self.extensions_step(Some(ctx));
         if ctx.time > 0.5 {

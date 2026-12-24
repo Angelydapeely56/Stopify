@@ -13,6 +13,9 @@ use crate::widgets::popup::{popup, popup_presence, popup_progress};
 use crate::widgets::press::PressEffect;
 use crate::widgets::scroll::ScrollArea;
 
+/// Height of a row.
+const ITEM: f32 = 36.0;
+
 /// Row inside a menu.
 pub struct MenuItem<'a> {
     label: &'a str,
@@ -52,7 +55,7 @@ impl<'a> MenuItem<'a> {
 impl Widget for MenuItem<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let w = ui.available_width();
-        let mut r = ui.allocate_response(vec2(w, 36.0), Sense::Click);
+        let mut r = ui.allocate_response(vec2(w, ITEM), Sense::Click);
         ui.ctx.focusable(r.id);
         if let Some(n) = ui.access(r.id, Role::MenuItem, r.rect) {
             n.label(self.label);
@@ -246,7 +249,7 @@ impl<'a> ComboBox<'a> {
                 if let Some(height) = max_height {
                     ScrollArea::new()
                         .id("combo-options")
-                        .height(height)
+                        .height(height.min(ITEM * self.options.len() as f32 + ui.spacing * self.options.len().saturating_sub(1) as f32))
                         .bar_inset(2.0)
                         .fade(8.0, 12.0)
                         .show(ui, |ui| draw(ui));

@@ -15,20 +15,32 @@ pub enum Language {
     Spanish,
     Indonesian,
     French,
+    Portuguese,
+    Italian,
+    Turkish,
+    Hindi,
+    Chinese,
+    Japanese,
 }
 
 impl Language {
-    pub const ALL: [Self; 7] = [
+    /// The most widely spoken ones first.
+    pub const ALL: [Self; 13] = [
         Self::English,
-        Self::Russian,
-        Self::Polish,
-        Self::German,
+        Self::Chinese,
+        Self::Hindi,
         Self::Spanish,
-        Self::Indonesian,
         Self::French,
+        Self::Portuguese,
+        Self::Russian,
+        Self::Indonesian,
+        Self::German,
+        Self::Japanese,
+        Self::Turkish,
+        Self::Italian,
+        Self::Polish,
     ];
 
-    /// Name shown in the language picker, always in that language.
     /// As in the languages of the web.
     pub fn code(self) -> &'static str {
         match self {
@@ -39,8 +51,15 @@ impl Language {
             Self::Spanish => "es",
             Self::Indonesian => "id",
             Self::French => "fr",
+            Self::Portuguese => "pt",
+            Self::Italian => "it",
+            Self::Turkish => "tr",
+            Self::Hindi => "hi",
+            Self::Chinese => "zh",
+            Self::Japanese => "ja",
         }
     }
+    /// Name shown in the language picker, always in that language.
     pub fn native_name(self) -> &'static str {
         match self {
             Self::English => "English",
@@ -50,19 +69,17 @@ impl Language {
             Self::Spanish => "Español",
             Self::Indonesian => "Bahasa Indonesia",
             Self::French => "Français",
+            Self::Portuguese => "Português (Brasil)",
+            Self::Italian => "Italiano",
+            Self::Turkish => "Türkçe",
+            Self::Hindi => "हिन्दी",
+            Self::Chinese => "简体中文",
+            Self::Japanese => "日本語",
         }
     }
 
     pub fn index(self) -> usize {
-        match self {
-            Self::English => 0,
-            Self::Russian => 1,
-            Self::Polish => 2,
-            Self::German => 3,
-            Self::Spanish => 4,
-            Self::Indonesian => 5,
-            Self::French => 6,
-        }
+        Self::ALL.iter().position(|l| *l == self).unwrap_or_default()
     }
 
     pub fn from_index(i: usize) -> Self {
@@ -83,6 +100,12 @@ impl Language {
             "es" | "ca" | "gl" => Self::Spanish,
             "id" | "in" => Self::Indonesian,
             "fr" => Self::French,
+            "pt" => Self::Portuguese,
+            "it" => Self::Italian,
+            "tr" => Self::Turkish,
+            "hi" => Self::Hindi,
+            "zh" => Self::Chinese,
+            "ja" => Self::Japanese,
             _ => Self::English,
         }
     }
@@ -106,6 +129,12 @@ impl Language {
                 0x0a => Self::Spanish,
                 0x21 => Self::Indonesian,
                 0x0c => Self::French,
+                0x16 => Self::Portuguese,
+                0x10 => Self::Italian,
+                0x1f => Self::Turkish,
+                0x39 => Self::Hindi,
+                0x04 => Self::Chinese,
+                0x11 => Self::Japanese,
                 _ => Self::English,
             };
         }
@@ -138,27 +167,23 @@ impl Language {
 type Catalog = HashMap<String, String>;
 
 fn catalog(lang: Language) -> Option<&'static Catalog> {
-    static RU: OnceLock<Catalog> = OnceLock::new();
-    static PL: OnceLock<Catalog> = OnceLock::new();
-    static DE: OnceLock<Catalog> = OnceLock::new();
-    static ES: OnceLock<Catalog> = OnceLock::new();
-    static ID: OnceLock<Catalog> = OnceLock::new();
-    static FR: OnceLock<Catalog> = OnceLock::new();
-    let (cell, a, b) = match lang {
+    static OPEN: [OnceLock<Catalog>; Language::ALL.len()] = [const { OnceLock::new() }; Language::ALL.len()];
+    let json = match lang {
         Language::English => return None,
-        Language::Russian => (&RU, include_str!("ru_a.json"), include_str!("ru_b.json")),
-        Language::Polish => (&PL, include_str!("pl_a.json"), include_str!("pl_b.json")),
-        Language::German => (&DE, include_str!("de_a.json"), include_str!("de_b.json")),
-        Language::Spanish => (&ES, include_str!("es_a.json"), include_str!("es_b.json")),
-        Language::Indonesian => (&ID, include_str!("id_a.json"), include_str!("id_b.json")),
-        Language::French => (&FR, include_str!("fr_a.json"), include_str!("fr_b.json")),
+        Language::Russian => include_str!("ru.json"),
+        Language::Polish => include_str!("pl.json"),
+        Language::German => include_str!("de.json"),
+        Language::Spanish => include_str!("es.json"),
+        Language::Indonesian => include_str!("id.json"),
+        Language::French => include_str!("fr.json"),
+        Language::Portuguese => include_str!("pt.json"),
+        Language::Italian => include_str!("it.json"),
+        Language::Turkish => include_str!("tr.json"),
+        Language::Hindi => include_str!("hi.json"),
+        Language::Chinese => include_str!("zh.json"),
+        Language::Japanese => include_str!("ja.json"),
     };
-    Some(cell.get_or_init(|| {
-        let mut map: Catalog = serde_json::from_str(a).expect("language catalog a");
-        let more: Catalog = serde_json::from_str(b).expect("language catalog b");
-        map.extend(more);
-        map
-    }))
+    Some(OPEN[lang.index()].get_or_init(|| serde_json::from_str(json).expect("language catalog")))
 }
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
@@ -177,6 +202,12 @@ pub fn set(language: Language) {
         Language::Spanish => "es-ES,es;q=0.9,en;q=0.8",
         Language::Indonesian => "id-ID,id;q=0.9,en;q=0.8",
         Language::French => "fr-FR,fr;q=0.9,en;q=0.8",
+        Language::Portuguese => "pt-BR,pt;q=0.9,en;q=0.8",
+        Language::Italian => "it-IT,it;q=0.9,en;q=0.8",
+        Language::Turkish => "tr-TR,tr;q=0.9,en;q=0.8",
+        Language::Hindi => "hi-IN,hi;q=0.9,en;q=0.8",
+        Language::Chinese => "zh-CN,zh;q=0.9,en;q=0.8",
+        Language::Japanese => "ja-JP,ja;q=0.9,en;q=0.8",
     };
     stopify_core::client::set_accept_language(Some(tag.to_string()));
 }
@@ -236,12 +267,33 @@ pub fn subtitle(text: &str) -> String {
 pub fn format_count(n: u64) -> String {
     let text = stopify_core::catalog::format_count(n);
     match current() {
-        Language::English => text,
+        Language::English | Language::Hindi | Language::Chinese | Language::Japanese => text,
         // Spanish and Polish leave four-digit numbers ungrouped.
         Language::Spanish | Language::Polish if n < 10_000 => n.to_string(),
-        Language::German | Language::Spanish | Language::Indonesian => text.replace(',', "."),
+        Language::German | Language::Spanish | Language::Indonesian | Language::Portuguese
+        | Language::Italian | Language::Turkish => text.replace(',', "."),
         Language::Russian | Language::Polish | Language::French => text.replace(',', "\u{a0}"),
     }
+}
+
+/// The mark between whole numbers and tenths.
+pub fn decimal_mark() -> char {
+    match current() {
+        Language::English | Language::Hindi | Language::Chinese | Language::Japanese => '.',
+        _ => ',',
+    }
+}
+
+/// A day in numbers, in the order the language writes it. The year may be left out.
+pub fn numeric_date(year: Option<i64>, month: u32, day: u32) -> String {
+    let mark = match current() {
+        Language::Chinese | Language::Japanese => {
+            return year.map(|y| format!("{y}/")).unwrap_or_default() + &format!("{month}/{day}");
+        }
+        Language::Russian | Language::Polish | Language::German | Language::Turkish => '.',
+        _ => '/',
+    };
+    format!("{day:02}{mark}{month:02}") + &year.map(|y| format!("{mark}{y}")).unwrap_or_default()
 }
 
 pub fn format_duration_long(ms: u64) -> String {
@@ -282,7 +334,10 @@ mod tests {
         assert_eq!(Language::from_locale("in_ID"), Language::Indonesian);
         assert_eq!(Language::from_locale("fr_FR"), Language::French);
         assert_eq!(Language::from_locale("en_US"), Language::English);
-        assert_eq!(Language::from_locale("ja_JP"), Language::English);
+        assert_eq!(Language::from_locale("ja_JP"), Language::Japanese);
+        assert_eq!(Language::from_locale("pt-BR"), Language::Portuguese);
+        assert_eq!(Language::from_locale("zh_CN.UTF-8"), Language::Chinese);
+        assert_eq!(Language::from_locale("sv_SE"), Language::English);
     }
 
     #[test]

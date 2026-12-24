@@ -1,4 +1,5 @@
 use crate::eq::{EqRuntime, EqShared};
+use crate::loudness::{self, Loudness};
 use crate::mix::{Blend, Blender, Phrase, Tempo};
 #[cfg(target_os = "linux")]
 use crate::pulse;
@@ -216,8 +217,30 @@ struct StreamQueue {
     phrase: Option<Phrase>,
     rebuild: Option<(u64, u64)>,
     stop: bool,
+    loudness: Option<Loudness>,
+    /// What brings the song to the level of the others. `None` before its first sample.
+    leveling: Option<f32>,
 }
 impl StreamQueue {
+    /// Follows a changed setting within some milliseconds instead of jumping there.
+    fn even_out(&mut self, level: Option<f32>, samples: &mut [f32], channels: usize) {
+        let target = loudness::gain(self.loudness, level);
+        let mut gain = self.leveling.unwrap_or(target);
+        if gain == target {
+            if gain != 1. {
+                samples.iter_mut().for_each(|x| *x *= gain);
+            }
+        } else {
+            for frame in samples.chunks_exact_mut(channels) {
+                gain += (target - gain) * 0.0005;
+                frame.iter_mut().for_each(|x| *x *= gain);
+            }
+            if (gain - target).abs() < 0.0005 {
+                gain = target;
+            }
+        }
+        self.leveling = Some(gain);
+    }
     fn cue(&mut self, tempo: Tempo, live: bool) {
         self.retiming = live;
         self.rebuild = None;
@@ -250,7 +273,7 @@ struct Song {
 }
 impl Song {
     /// Two seconds of room.
-    fn new(rate: u32, channels: usize, duration_ms: u64) -> Self {
+    fn new(rate: u32, channels: usize, duration_ms: u64, loudness: Option<Loudness>) -> Self {
         Self {
             queue: Mutex::new(StreamQueue {
                 samples: SampleRing::with_capacity((rate as usize * 2).max(1) * channels),
@@ -264,6 +287,8 @@ impl Song {
                 phrase: None,
                 rebuild: None,
                 stop: false,
+                loudness,
+                leveling: None,
             }),
             wake: Condvar::new(),
             duration_ms,
@@ -313,10 +338,12 @@ struct Mix {
     /// Changes to the sounding transition, distinct from a transport seek.
     edits: u64,
     reset_filters: bool,
+    /// Level the songs are brought to in LUFS.
+    level: Option<f32>,
 }
 impl Mix {
     fn new(song: Arc<Song>, channels: usize) -> Self {
-        Self { channels, song, next: None, handovers: 0, cuts: 0, edits: 0, reset_filters: false }
+        Self { channels, song, next: None, handovers: 0, cuts: 0, edits: 0, reset_filters: false, level: None }
     }
     fn is_mixing(&self) -> bool {
         self.next.as_ref().is_some_and(|next| next.at > 0)
@@ -333,14 +360,18 @@ impl Mix {
         self.shown().queue.lock().map_or(0, |q| q.tempo.position(q.played) as u64)
     }
     fn is_over(&self) -> bool {
-        !self.is_mixing() && self.song.queue.lock().is_ok_and(|q| q.eof && q.samples.is_empty())
+        // A song that follows without a pause takes over with the next buffer.
+        let followed = self.next.as_ref().is_some_and(|next| {
+            next.blend.is_gapless() && next.song.queue.lock().is_ok_and(|q| q.error.is_none())
+        });
+        !self.is_mixing() && !followed && self.song.queue.lock().is_ok_and(|q| q.eof && q.samples.is_empty())
     }
     /// Writes what comes next. Returns less than asked when a decoder is late or the music is over.
     fn fill(&mut self, out: &mut [f32], blender: &mut Blender) -> usize {
         if std::mem::take(&mut self.reset_filters) {
             blender.reset_filters();
         }
-        let channels = self.channels;
+        let (channels, level) = (self.channels, self.level);
         let mut done = 0;
         while done < out.len() {
             let out = &mut out[done..];
@@ -349,7 +380,7 @@ impl Mix {
             if std::mem::take(&mut q.joined) {
                 self.edits += 1;
             }
-            if let Some(next) = &mut self.next {
+            if let Some(next) = self.next.as_mut().filter(|next| !next.blend.is_gapless()) {
                 let Ok(mut n) = next.song.queue.lock() else { break };
                 if std::mem::take(&mut n.joined) {
                     self.edits += 1;
@@ -378,6 +409,8 @@ impl Mix {
                         if let Some(phrase) = &mut q.phrase {
                             phrase.apply(&next.blend, next.at, next.length, &mut blender.from);
                         }
+                        q.even_out(level, &mut blender.from, channels);
+                        n.even_out(level, &mut blender.to, channels);
                         blender.mix(&next.blend, next.at, next.length, frame);
                         if next.bypassed {
                             frame.copy_from_slice(&blender.to);
@@ -404,8 +437,16 @@ impl Mix {
             }
             let got = self.song.take(&mut q, &mut out[..count], channels);
             if got == 0 {
-                break;
+                let ready = q.eof && self.next.as_ref().is_some_and(|next| {
+                    next.blend.is_gapless() && next.song.queue.lock().is_ok_and(|n| n.is_ready())
+                });
+                drop(q);
+                let Some(next) = self.next.take_if(|_| ready) else { break };
+                std::mem::replace(&mut self.song, next.song).stop();
+                self.handovers += 1;
+                continue;
             }
+            q.even_out(level, &mut out[..got], channels);
             done += got;
         }
         done
@@ -1029,7 +1070,7 @@ impl Player {
         let output = Output::find(id)?;
         let (out_rate, out_channels) = output.format(reader.rate);
         let out_ch = out_channels.max(1) as usize;
-        let song = Arc::new(Song::new(out_rate, out_ch, duration_ms));
+        let song = Arc::new(Song::new(out_rate, out_ch, duration_ms, reader.loudness));
         let shared = Arc::new(StreamShared {
             mix: Mutex::new(Mix::new(song.clone(), out_ch)),
             position_out: AtomicU64::new(0),
@@ -1044,6 +1085,7 @@ impl Player {
         let sh = shared.clone();
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let eq_rt = shared.eq.clone();
+        let level_eq = eq_rt.clone();
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_ch);
         let mut level = initial_volume.clamp(0., 1.5);
         let mut splice = Splice::new(out_ch, out_rate);
@@ -1077,6 +1119,7 @@ impl Player {
                 splice.cut();
                 fade = 0.;
             }
+            mix.level = level_eq.level();
             let count = mix.fill(&mut output[..wanted * out_ch], &mut blender);
             let mut join = std::mem::replace(&mut edits, mix.edits) != mix.edits;
             // A handover publishes the incoming position and overlap together.
@@ -1132,25 +1175,26 @@ impl Player {
         let Ok(mix) = s.shared.mix.lock() else { return false };
         let (song_ms, channels) = (mix.song.duration_ms, mix.channels);
         drop(mix);
-        let Some(blend) = blend.fit(song_ms, duration_ms) else { return false };
+        let blend = if blend.is_gapless() { Some(blend) } else { blend.fit(song_ms, duration_ms) };
+        let Some(blend) = blend else { return false };
         let frames = |ms: u64| ms * s.out_rate as u64 / 1000;
         let length = frames(blend.length_ms);
-        let song = Arc::new(Song::new(s.out_rate, channels, duration_ms));
+        let song = Arc::new(Song::new(s.out_rate, channels, duration_ms, reader.loudness));
         if let Ok(mut q) = song.queue.lock() {
-            q.tempo = Tempo::matched(frames(blend.enter_ms), blend.speed, length, s.out_rate);
+            q.tempo = if length == 0 { Tempo::normal(0) } else { Tempo::matched(frames(blend.enter_ms), blend.speed, length, s.out_rate) };
             q.generation = 1;
         }
         // The longest menu choice is sixteen beats. Longer phrases at very
         // slow tempos can be requested later without reserving 35s for every pair.
         let reserve = (u64::from(s.out_rate) * 16).max(frames(u64::from(blend.loop_ms)) + 1);
-        let phrase = Phrase::new(s.out_rate, channels, length.min(reserve));
+        let phrase = (length > 0).then(|| Phrase::new(s.out_rate, channels, length.min(reserve)));
         let next = Next { song: song.clone(), blend, leave: frames(blend.leave_ms), length, at: 0, wait_for_input: false, bypassed: false };
         let Ok(mut mix) = s.shared.mix.lock() else { return false };
         if mix.is_mixing() {
             return false;
         }
         let Ok(mut q) = mix.song.queue.lock() else { return false };
-        let old_phrase = q.phrase.replace(phrase);
+        let old_phrase = std::mem::replace(&mut q.phrase, phrase);
         drop(q);
         let old = mix.next.replace(next);
         drop(mix);
@@ -1178,7 +1222,7 @@ impl Player {
         let PlayerInner::Stream(s) = &self.inner else { return false };
         let Ok(mut mix) = s.shared.mix.lock() else { return false };
         let Mix { song, next, edits, reset_filters, channels, .. } = &mut *mix;
-        let Some(next) = next else { return false };
+        let Some(next) = next.as_mut().filter(|next| !next.blend.is_gapless() && !blend.is_gapless()) else { return false };
         let Some(blend) = blend.fit(song.duration_ms, next.song.duration_ms) else { return false };
         let rate = s.out_rate;
         let frames = |ms: u64| ms * u64::from(rate) / 1000;
@@ -1271,6 +1315,9 @@ impl Player {
     pub fn drop_next(&self) -> bool {
         let PlayerInner::Stream(s) = &self.inner else { return true };
         let Ok(mut mix) = s.shared.mix.lock() else { return true };
+        if mix.handovers != s.seen_handovers.load(Ordering::Relaxed) {
+            return false;
+        }
         if let Some(next) = mix.next.take_if(|next| next.at == 0) {
             next.song.stop();
             if let Ok(mut q) = mix.song.queue.lock() {
@@ -1448,7 +1495,7 @@ impl Player {
 }
 
 #[cfg(test)]
-mod clicks {
+pub(crate) mod clicks {
     use super::*;
     use std::collections::HashMap;
     use std::sync::mpsc;
@@ -1768,7 +1815,7 @@ mod blends {
     }
 
     fn start(reader: StreamDecoder, tempo: Option<Tempo>) -> Arc<Song> {
-        let song = Arc::new(Song::new(RATE, 1, reader.duration_ms));
+        let song = Arc::new(Song::new(RATE, 1, reader.duration_ms, reader.loudness));
         if let Some(tempo) = tempo {
             let mut q = song.queue.lock().unwrap();
             (q.tempo, q.generation) = (tempo, 1);
@@ -1794,6 +1841,51 @@ mod blends {
     }
     fn next(song: Arc<Song>, blend: Blend) -> Next {
         Next { song, blend, leave: 44_100, length: 22_050, at: 0, wait_for_input: false, bypassed: false }
+    }
+
+    #[test]
+    fn gapless_songs_follow_each_other_without_a_missing_sample() {
+        let count = |from: u32, n: u32| (from..from + n).map(|n| (n % 30_000) as f32 / 32_767. + 1e-5);
+        let mut mix = Mix::new(start(wav(RATE, 1, count(0, 50_123)), None), 1);
+        let mut blender = Blender::new(RATE, 1);
+        let song = start(wav(RATE, 1, count(50_123, RATE * 3)), Some(Tempo::normal(0)));
+        mix.next = Some(Next { leave: 40_000, length: 0, ..next(song, Blend::gapless(907)) });
+        // Longer than the catalog says: the song still plays to its last sample.
+        let heard = play(&mut mix, &mut blender, 100_000);
+        for (n, x) in heard.iter().enumerate() {
+            assert!((x * 32_767. - (n % 30_000) as f32).abs() < 1., "sample {n}");
+        }
+        assert!(mix.handovers == 1 && mix.next.is_none() && !mix.is_mixing());
+        assert_eq!(mix.position(), 100_000 - 50_123);
+        // A buffer that ends with the last sample does not end the music.
+        let mut mix = Mix::new(start(wav(RATE, 1, count(0, 30_000)), None), 1);
+        mix.next = Some(Next { length: 0, ..next(start(wav(RATE, 1, count(0, 30_000)), None), Blend::gapless(680)) });
+        play(&mut mix, &mut blender, 30_000);
+        assert!(!mix.is_over());
+        play(&mut mix, &mut blender, 30_000);
+        assert!(mix.is_over());
+    }
+
+    #[test]
+    fn songs_of_a_blend_are_leveled_each_on_its_own() {
+        let flat = |x: f32| wav(RATE, 1, (0..RATE * 4).map(move |_| x));
+        let song = |x, lufs| {
+            let mut reader = flat(x);
+            reader.loudness = Loudness::new(lufs, x);
+            reader
+        };
+        let mut mix = Mix::new(start(song(0.8, -8.), None), 1);
+        mix.level = Some(-14.);
+        let mut blender = Blender::new(RATE, 1);
+        mix.next = Some(next(start(song(0.2, -20.04), Some(Tempo::normal(0))), blend(VolumeBlend::Linear)));
+        // Both come out at 0.4, and so does everything between them.
+        let heard = play(&mut mix, &mut blender, RATE as usize * 2);
+        assert!(heard.iter().all(|x| (x - 0.4).abs() < 0.006), "{:?}", heard.iter().copied().fold((1f32, 0f32), |a, x| (a.0.min(x), a.1.max(x))));
+        // Turned off while it plays, the level changes without a jump.
+        mix.level = None;
+        let heard = play(&mut mix, &mut blender, RATE as usize);
+        assert!(heard.windows(2).all(|w| (w[0] - w[1]).abs() < 0.001));
+        assert!((heard.last().unwrap() - 0.2).abs() < 0.002);
     }
 
     #[test]
@@ -1853,7 +1945,7 @@ mod blends {
         play(&mut mix, &mut blender, 30_000);
         assert!(!mix.is_mixing() && mix.position() == 74_110);
         mix.seek(40_000).unwrap();
-        mix.next = Some(next(Arc::new(Song::new(RATE, 1, 4000)), blend(VolumeBlend::Smooth)));
+        mix.next = Some(next(Arc::new(Song::new(RATE, 1, 4000, None)), blend(VolumeBlend::Smooth)));
         play(&mut mix, &mut blender, 30_000);
         assert!(!mix.is_mixing() && mix.handovers == 0 && mix.position() == 70_000);
     }

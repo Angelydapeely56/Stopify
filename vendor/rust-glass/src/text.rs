@@ -366,6 +366,17 @@ impl TextEngine {
         }
     }
 
+    /// Sets the language of the text, like `ja` or `zh-CN`. Chinese and Japanese share characters
+    /// that are drawn differently, so it decides which font of the system they come from.
+    pub fn set_locale(&mut self, locale: &str) {
+        if self.fonts.locale() != locale {
+            let empty = FontSystem::new_with_locale_and_db(String::new(), fontdb::Database::new());
+            let (_, db) = std::mem::replace(&mut self.fonts, empty).into_locale_and_db();
+            self.fonts = FontSystem::new_with_locale_and_db(locale.into(), db);
+            self.layouts.clear();
+        }
+    }
+
     /// Adds a font file. Its family becomes available by name.
     pub fn add_font(&mut self, bytes: Vec<u8>) {
         self.fonts.db_mut().load_font_data(bytes);

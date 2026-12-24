@@ -2,6 +2,7 @@
 //! using Symphonia. Used for local-files playback and scanning.
 
 use crate::growing::{GrowingAudio, GrowingReader};
+use crate::loudness::Loudness;
 use crate::ogg::DecodedAudio;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -116,6 +117,9 @@ pub fn decode_file_bytes(data: Vec<u8>, ext: &str) -> Result<DecodedAudio, Strin
     StreamDecoder::open(Box::new(Cursor::new(data)), ext)?.decode_all()
 }
 
+/// Where the page in front of a Spotify Ogg file says how loud the song is.
+const LOUDNESS_AT: u64 = 144;
+
 struct AudioBytes(Arc<Vec<u8>>, std::ops::Range<usize>);
 
 impl AsRef<[u8]> for AudioBytes {
@@ -140,6 +144,8 @@ pub struct StreamDecoder {
     pub(crate) duration_ms: u64,
     /// The download being played, and whether the open reader can seek in it.
     growing: Option<(Arc<GrowingAudio>, bool)>,
+    /// How loud the song is, where that is known.
+    pub loudness: Option<Loudness>,
 }
 
 impl StreamDecoder {
@@ -172,6 +178,7 @@ impl StreamDecoder {
         }
         // Skip any leading Ogg metadata pages without reading the whole episode.
         let mut offset = 0;
+        let mut loudness = None;
         while header.starts_with(b"OggS") {
             let mut lacing = [0u8; 255];
             let segments = &mut lacing[..header[26] as usize];
@@ -184,8 +191,16 @@ impl StreamDecoder {
                     source
                         .seek(SeekFrom::Start(offset))
                         .map_err(|e| e.to_string())?;
-                    return Self::probe(source, "ogg");
+                    let mut stream = Self::probe(source, "ogg")?;
+                    stream.loudness = loudness;
+                    return Ok(stream);
                 }
+            }
+            if offset == 0 && 27 + segments.len() as u64 + body >= LOUDNESS_AT + 8 {
+                let mut bytes = [0; 8];
+                source.seek(SeekFrom::Start(LOUDNESS_AT)).map_err(|e| e.to_string())?;
+                source.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+                loudness = Loudness::from_header(&bytes);
             }
             offset += 27 + segments.len() as u64 + body;
             source
@@ -197,13 +212,19 @@ impl StreamDecoder {
     }
 
     pub fn audio(data: Arc<Vec<u8>>) -> Result<Self, String> {
+        let mut loudness = None;
         let (range, ext) = if data.starts_with(b"fLaC") {
             (0..data.len(), "flac")
         } else {
             let (start, end) = crate::ogg::ogg_stream_bounds(&data)?;
+            if let Some(bytes) = data[..start].get(LOUDNESS_AT as usize..LOUDNESS_AT as usize + 8) {
+                loudness = Loudness::from_header(bytes.try_into().unwrap());
+            }
             (start..end, "ogg")
         };
-        Self::open(Box::new(Cursor::new(AudioBytes(data, range))), ext)
+        let mut stream = Self::open(Box::new(Cursor::new(AudioBytes(data, range))), ext)?;
+        stream.loudness = loudness;
+        Ok(stream)
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -252,6 +273,7 @@ impl StreamDecoder {
             channels: 0,
             duration_ms: 0,
             growing: None,
+            loudness: None,
         };
         if !stream.advance()? {
             return Err("decoded zero audio samples".into());
@@ -284,7 +306,8 @@ impl StreamDecoder {
         // ahead from the start as the bytes come in.
         if let Some((audio, false)) = &self.growing {
             let (rate, channels, duration_ms) = (self.rate, self.channels, self.duration_ms);
-            let next = Self::growing(audio.clone())?;
+            let mut next = Self::growing(audio.clone())?;
+            next.loudness = self.loudness;
             if (next.rate, next.channels) != (rate, channels) {
                 return Err("invalid or changing audio format".into());
             }

@@ -8,7 +8,7 @@ mod preview;
 pub use ab_repeat::{AbRepeat, AbRepeatAction, MIN_AB_GAP_MS};
 
 use loader::{Load, Loaded, Loader};
-use stopify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
+use stopify_audio::{DecodedAudio, Loudness, Player as AudioOutput, StreamDecoder};
 pub use stopify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use stopify_audio::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
 pub use stopify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
@@ -39,19 +39,42 @@ fn license_restricted(err: &SpotifyError) -> bool {
 /// playback worker; long files above the limit stay file-backed.
 const CACHE_MEMORY_LIMIT: u64 = 64 * 1024 * 1024;
 
-fn cached_decoder(mut file: std::fs::File) -> Result<StreamDecoder, String> {
+fn cached_decoder(uri: &str, mut file: std::fs::File) -> Result<StreamDecoder, String> {
     use std::io::{Read, Seek, SeekFrom};
     let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
     if len <= CACHE_MEMORY_LIMIT {
         let mut bytes = Vec::with_capacity(len as usize);
         if file.read_to_end(&mut bytes).is_ok() {
-            return StreamDecoder::audio(Arc::new(bytes));
+            let bytes = Arc::new(bytes);
+            let mut decoder = StreamDecoder::audio(bytes.clone())?;
+            decoder.loudness = decoder.loudness.or_else(|| measured(uri, || StreamDecoder::audio(bytes)));
+            return Ok(decoder);
         }
         if file.seek(SeekFrom::Start(0)).is_err() {
             return Err("audio cache seek failed".into());
         }
     }
     StreamDecoder::cached(file)
+}
+
+fn local_decoder(uri: &str, path: &std::path::Path) -> Result<StreamDecoder, String> {
+    let mut decoder = StreamDecoder::file(path)?;
+    decoder.loudness = measured(uri, || StreamDecoder::file(path));
+    Ok(decoder)
+}
+
+fn known_loudness(uri: &str) -> Option<Loudness> {
+    let known = |uri: &str| stopify_core::spclient::loudness(uri);
+    known(uri).or_else(|| known(&known_relink(uri)?))
+}
+
+/// How loud a song is that does not say so itself. Measured once per run of the app.
+fn measured(uri: &str, open: impl FnOnce() -> Result<StreamDecoder, String>) -> Option<Loudness> {
+    known_loudness(uri).or_else(|| {
+        let loudness = Loudness::measure(open().ok()?)?;
+        stopify_core::spclient::remember_loudness(uri, loudness);
+        Some(loudness)
+    })
 }
 
 fn relinked_uris() -> &'static Mutex<HashMap<String, String>> {
@@ -238,6 +261,9 @@ pub enum PlayerCommand {
     CycleRepeat,
     SetRepeat(RepeatMode),
     SetAutoAdvance(bool),
+    /// How songs without a mix of their own follow each other: without a pause, or faded over
+    /// this long.
+    SetTransitions { gapless: bool, crossfade_ms: u64 },
     /// How the songs of a context go over into each other, by the uris of the outgoing and the
     /// incoming one. An empty map turns it off.
     SetMix { context_uri: String, blends: HashMap<(String, String), Blend> },
@@ -314,6 +340,11 @@ impl Player {
             engine.run();
         });
         Self { tx, shared, eq }
+    }
+
+    /// Brings every song to this loudness in LUFS. `None` plays them as they are.
+    pub fn set_level(&self, lufs: Option<f32>) {
+        self.eq.set_level(lufs);
     }
 
     /// Cheap snapshot of the full player state.
@@ -435,6 +466,8 @@ pub struct QueueModel {
     blocked_artists: HashSet<String>,
     mix_context: String,
     blends: HashMap<(String, String), Blend>,
+    gapless: bool,
+    crossfade_ms: u64,
 }
 
 impl Default for QueueModel {
@@ -460,6 +493,8 @@ impl Default for QueueModel {
             blocked_artists: HashSet::new(),
             mix_context: String::new(),
             blends: HashMap::new(),
+            gapless: false,
+            crossfade_ms: 0,
         }
     }
 }
@@ -725,6 +760,29 @@ impl QueueModel {
         let next = self.peek_next().filter(|t| t.narration.is_none())?;
         let blend = self.blends.get(&(current.uri.clone(), next.uri.clone()))?;
         Some((next, *blend))
+    }
+
+    /// How `current` goes over into what follows it, with or without a mix made for the pair.
+    fn next_transition(&self, current: &Track) -> Option<(&Track, Blend)> {
+        if let Some(mix) = self.next_blend(current) {
+            return Some(mix);
+        }
+        if !self.auto_advance || self.repeat == RepeatMode::Track || current.narration.is_some() {
+            return None;
+        }
+        let next = self.peek_next().filter(|t| t.narration.is_none())?;
+        if current.duration_ms == 0 {
+            return None;
+        }
+        // Nobody wants speech faded into a song, and a jingle needs most of itself.
+        let speech = [current, next].iter().any(|t| t.uri.starts_with("spotify:episode:"));
+        let room = if next.duration_ms == 0 { current.duration_ms } else { current.duration_ms.min(next.duration_ms) };
+        let length = self.crossfade_ms.min(room / 3);
+        if length >= 500 && !speech {
+            let leave_ms = current.duration_ms - length;
+            return Some((next, Blend { leave_ms, length_ms: length, speed: 1., ..Default::default() }));
+        }
+        self.gapless.then(|| (next, Blend::gapless(current.duration_ms)))
     }
 
     /// Advances to a song that already plays. The queue may have changed since it was chosen.
@@ -1454,7 +1512,7 @@ impl Engine {
     fn open_cached(&self, uri: &str) -> Option<(u32, StreamDecoder)> {
         let (format, file) = self.cache.open(uri)?;
         self.cache.touch(uri);
-        match cached_decoder(file) {
+        match cached_decoder(uri, file) {
             Ok(decoder) => {
                 Some((format, decoder))
             }
@@ -1514,9 +1572,10 @@ impl Engine {
         }
         let wanted = self.state.now_playing.as_ref()
             .filter(|_| self.state.ab_repeat == AbRepeat::Off)
-            .and_then(|current| self.queue.next_blend(current))
-            // At `leave_ms` itself the output is just about to begin.
-            .filter(|(_, blend)| pos <= blend.leave_ms && blend.leave_ms - pos <= BLEND_FETCH_MS);
+            .and_then(|current| self.queue.next_transition(current))
+            // At `leave_ms` itself the output is just about to begin. A gapless song waits for the
+            // last sample, which may come later than the catalog says.
+            .filter(|(_, blend)| (pos <= blend.leave_ms || blend.is_gapless()) && blend.leave_ms.saturating_sub(pos) <= BLEND_FETCH_MS);
         let same = match (&mut self.coming, &wanted) {
             (Some(coming), Some((track, blend))) if coming.track.uri == track.uri => {
                 if coming.blend == *blend {
@@ -1547,7 +1606,7 @@ impl Engine {
         }
         let (Some(coming), Some(player)) = (&mut self.coming, &self.player) else { return };
         match &coming.stage {
-            ComingStage::Fetching if coming.blend.leave_ms - pos <= BLEND_OPEN_MS => {
+            ComingStage::Fetching if coming.blend.leave_ms.saturating_sub(pos) <= BLEND_OPEN_MS => {
                 let uri = coming.track.uri.clone();
                 let cached = self.cache.open(&uri).or_else(|| self.cache.open(&known_relink(&uri)?));
                 if cached.is_none() && !stopify_core::local_files::is_local_uri(&uri) {
@@ -1556,10 +1615,10 @@ impl Engine {
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
                     let opened = match cached {
-                        Some((format, file)) => cached_decoder(file).map(|audio| (format, audio)),
+                        Some((format, file)) => cached_decoder(&uri, file).map(|audio| (format, audio)),
                         None => stopify_core::local_files::path_for_uri(&uri)
                             .ok_or_else(|| "local file is not registered".to_string())
-                            .and_then(|path| StreamDecoder::file(&path))
+                            .and_then(|path| local_decoder(&uri, &path))
                             .map(|audio| (100, audio)),
                     };
                     let _ = tx.send(opened);
@@ -1603,7 +1662,10 @@ impl Engine {
         self.state.mixing = mixing;
         let handed_over = coming.is_some();
         if let Some(ComingSong { track, blend, stage: ComingStage::Ready(format_label, format, sample_rate) }) = coming {
-            self.state.mixing_from = self.state.now_playing.as_ref().filter(|_| mixing).map(|a| (a.uri.clone(), blend));
+            // A plain crossfade is no mix that could be edited.
+            self.state.mixing_from = self.state.now_playing.as_ref()
+                .filter(|a| mixing && self.queue.blends.contains_key(&(a.uri.clone(), track.uri.clone())))
+                .map(|a| (a.uri.clone(), blend));
             self.queue.advance_to(&track.uri);
             self.auto_skips = 0;
             self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
@@ -1687,7 +1749,7 @@ impl Engine {
                 self.state.sample_rate = 0;
                 self.publish();
                 let decoded = match stopify_core::local_files::path_for_uri(&track.uri) {
-                    Some(path) => StreamDecoder::file(&path),
+                    Some(path) => local_decoder(&track.uri, &path),
                     None => Err("local file is not registered (run local-scan)".into()),
                 };
                 if self.drain_during_load() {
@@ -1727,7 +1789,10 @@ impl Engine {
                                 )))
                             }),
                             Ok(Loaded::Stream(format, audio)) => match StreamDecoder::growing(audio) {
-                                Ok(decoder) => Ok((format, decoder)),
+                                Ok(mut decoder) => {
+                                    decoder.loudness = decoder.loudness.or_else(|| known_loudness(&track.uri));
+                                    Ok((format, decoder))
+                                }
                                 Err(e) => {
                                     // The stream cannot be decoded; stop feeding it.
                                     self.release_load(None);
@@ -2090,6 +2155,10 @@ impl Engine {
                 if self.refresh_duration() {
                     self.publish();
                 }
+            }
+            PlayerCommand::SetTransitions { gapless, crossfade_ms } => {
+                self.queue.gapless = gapless;
+                self.queue.crossfade_ms = crossfade_ms;
             }
             PlayerCommand::SetAutoAdvance(on) => {
                 self.queue.auto_advance = on;
@@ -3114,7 +3183,7 @@ mod blends {
                 return state;
             }
             assert!(state.error.is_none(), "{:?}", state.error);
-            assert!(start.elapsed() < Duration::from_secs(10), "waited in vain: {what}");
+            assert!(start.elapsed() < Duration::from_secs(10), "waited in vain: {what}, {} at {} of {}, playing {}, loading {}, mixing {}", title(&state), state.position_ms, state.duration_ms, state.playing, state.audio_loading, state.mixing);
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -3221,6 +3290,48 @@ mod blends {
         let next = until(&player, "the incoming song", |s| title(s) == "b" && s.playing && !s.audio_loading);
         assert_eq!(next.playback_generation, shortened.playback_generation + 1);
         assert!((500..800).contains(&next.position_ms), "{}", next.position_ms);
+    }
+
+    #[test]
+    fn songs_without_a_mix_crossfade_or_follow_without_a_pause() {
+        let (player, _) = play(0);
+        player.send(PlayerCommand::SetTransitions { gapless: true, crossfade_ms: 800 });
+        let after = until(&player, "the crossfade", |s| {
+            assert!(!s.audio_loading && s.duration_ms == 3000, "the seek bar keeps the length of the song");
+            title(s) == "b"
+        });
+        assert!(after.mixing && after.mixing_from.is_none() && after.position_ms < 700, "{}", after.position_ms);
+        player.send(PlayerCommand::SetTransitions { gapless: true, crossfade_ms: 0 });
+        let next = until(&player, "the next song", |s| {
+            assert!(!s.audio_loading);
+            title(s) == "c"
+        });
+        assert!(!next.mixing && next.position_ms < 300, "{}", next.position_ms);
+        assert_eq!(next.playback_generation, after.playback_generation + 1);
+    }
+
+    #[test]
+    fn transitions_leave_out_speech_repeat_one_and_mixed_pairs() {
+        let song = |uri: &str, duration_ms| Track { uri: uri.into(), title: uri.into(), playable: true, duration_ms, ..Default::default() };
+        let (a, b, talk) = (song("spotify:track:a", 180_000), song("spotify:track:b", 9_000), song("spotify:episode:e", 180_000));
+        let mut q = QueueModel::new();
+        q.set_context(String::new(), CONTEXT.into(), vec![a.clone(), b.clone(), talk], 0);
+        assert!(q.next_transition(&a).is_none(), "both are off");
+        (q.gapless, q.crossfade_ms) = (true, 5_000);
+        let (next, blend) = q.next_transition(&a).unwrap();
+        assert_eq!((next.title.as_str(), blend.leave_ms, blend.length_ms), ("spotify:track:b", 177_000, 3_000));
+        q.next_track(true);
+        assert!(q.next_transition(&b).unwrap().1.is_gapless(), "a podcast comes next");
+        q.repeat = RepeatMode::Track;
+        assert!(q.next_transition(&b).is_none());
+        q.repeat = RepeatMode::Off;
+        q.set_context(String::new(), CONTEXT.into(), vec![a.clone(), b.clone()], 0);
+        q.mix_context = CONTEXT.into();
+        q.blends.insert((a.uri.clone(), b.uri.clone()), blend_of_a_mix());
+        assert_eq!(q.next_transition(&a).unwrap().1, blend_of_a_mix());
+    }
+    fn blend_of_a_mix() -> Blend {
+        blend(1500)
     }
 
     #[test]

@@ -503,6 +503,29 @@ pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Ve
     });
     order
 }
+/// Seconds a crossfade can take.
+pub const MAX_CROSSFADE: u8 = 12;
+
+/// How loud songs are once they are brought to one level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum VolumeLevel {
+    Loud,
+    #[default]
+    Normal,
+    Quiet,
+}
+impl VolumeLevel {
+    pub const ALL: [(Self, &str); 3] = [(Self::Loud, "Loud"), (Self::Normal, "Normal"), (Self::Quiet, "Quiet")];
+    /// The levels Spotify uses.
+    pub fn lufs(self) -> f32 {
+        match self {
+            Self::Loud => -11.,
+            Self::Normal => -14.,
+            Self::Quiet => -19.,
+        }
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
@@ -516,8 +539,18 @@ pub struct Extras {
     pub history: Vec<String>,
     /// Songs played here, the latest first.
     pub played: Vec<RecentItem>,
-    pub discord: bool,
-    pub discord_migrated: bool,
+    /// Sections of the home page in the order the listener gave them, and those they turned off,
+    /// with the title they had then.
+    pub home_order: Vec<String>,
+    pub home_hidden: Vec<(String, String)>,
+    /// The player bar reaches over the whole window.
+    pub wide_bar: bool,
+    pub no_normalize: bool,
+    pub volume_level: VolumeLevel,
+    pub no_gapless: bool,
+    pub crossfade: bool,
+    /// 0 is the usual length, see [`Extras::crossfade_secs`].
+    pub crossfade_length: u8,
     pub canvas: bool,
     pub reduce: bool,
     /// The library is folded to covers.
@@ -548,6 +581,8 @@ pub struct Extras {
     #[serde(default)]
     pub hotkeys: bool,
     pub no_connect: bool,
+    /// Spotify is not told what is played here.
+    pub no_history: bool,
     pub custom_css: bool,
     pub skip_dj_speech: bool,
     #[serde(default)]
@@ -641,16 +676,16 @@ pub const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
     ("Vocal Booster", [-1.0, -2.0, 0.0, 3.0, 3.0, 2.0]),
 ];
 impl Extras {
-    /// Rich Presence is on by default now that Stopify ships a built-in Discord
-    /// application. Existing configs predate the marker and migrate once;
-    /// turning the toggle off afterwards is preserved.
-    pub fn migrate_discord_default(&mut self) -> bool {
-        if self.discord_migrated {
-            return false;
-        }
-        self.discord_migrated = true;
-        self.discord = true;
-        true
+    pub fn crossfade_secs(&self) -> u8 {
+        if self.crossfade_length == 0 { 5 } else { self.crossfade_length.min(MAX_CROSSFADE) }
+    }
+    /// Tells the player how loud songs are, and how they follow each other.
+    pub fn apply_sound(&self, player: &Player) {
+        player.set_level((!self.no_normalize).then(|| self.volume_level.lufs()));
+        player.send(PlayerCommand::SetTransitions {
+            gapless: !self.no_gapless,
+            crossfade_ms: if self.crossfade { u64::from(self.crossfade_secs()) * 1000 } else { 0 },
+        });
     }
     pub fn toggle_mute(&mut self, current: f32) -> f32 {
         if current > 0.0 {
@@ -838,7 +873,8 @@ pub struct View {
     pub finished: u64,
     pub saved_at: f64,
     pub snapshot_ready: bool,
-    pub last_presence: Option<(String, i64)>,
+    /// Parts of the settings that are open.
+    pub unfolded: HashSet<&'static str>,
     pub pending_play: Option<Route>,
     pub restore: Option<Route>,
     pub started: bool,
@@ -1163,10 +1199,7 @@ pub fn format_added_at(iso: &str) -> String {
             ];
             return format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y);
         }
-        if matches!(lang, Language::Spanish | Language::French) {
-            return format!("{d:02}/{m:02}/{y}");
-        }
-        return format!("{d:02}.{m:02}.{y}");
+        return i18n::numeric_date(Some(y), m as u32, d as u32);
     };
     tf(&ago_key(lang, n, unit), &[("count", &n.to_string())])
 }
@@ -1293,22 +1326,6 @@ mod tests {
                 "preset {name} out of range"
             );
         }
-    }
-    #[test]
-    fn discord_defaults_on_with_one_time_opt_out() {
-        let mut fresh = Extras::default();
-        assert!(!fresh.discord_migrated);
-        assert!(fresh.migrate_discord_default());
-        assert!(fresh.discord);
-        assert!(!fresh.migrate_discord_default());
-        fresh.discord = false;
-        let mut restored: Extras =
-            serde_json::from_slice(&serde_json::to_vec(&fresh).unwrap()).unwrap();
-        assert!(!restored.migrate_discord_default());
-        assert!(!restored.discord);
-        let mut legacy: Extras = serde_json::from_str("{\"discord\":false}").unwrap();
-        assert!(legacy.migrate_discord_default());
-        assert!(legacy.discord);
     }
     #[test]
     fn links() {

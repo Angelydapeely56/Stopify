@@ -4,7 +4,7 @@ use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 use stopify_core::user_data::data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
 use std::time::Instant;
 
 const URL: &str = "https://spclient.wg.spotify.com/gabo-receiver-service/v3/events/";
@@ -24,15 +24,7 @@ struct Saved {
     sequence: u64,
 }
 
-#[derive(Clone)]
-pub struct Sender {
-    session: AuthSession,
-    http: reqwest::Client,
-    device_id: String,
-    install: [u8; 16],
-    saved: Arc<Mutex<Saved>>,
-}
-
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayReport {
     pub track_uri: String,
     pub context_uri: String,
@@ -156,130 +148,216 @@ fn should_report(listened_ms: u64, duration_ms: u64) -> bool {
     listened_ms >= 30_000 || (duration_ms > 0 && listened_ms.saturating_mul(2) >= duration_ms)
 }
 
-impl Sender {
-    pub fn new(session: &AuthSession, http: reqwest::Client, device_id: &str) -> Self {
-        let path = data_dir().join("event_sender.json");
-        let mut saved = fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
-            .unwrap_or_default();
-        let mut install = decode_hex16(&saved.installation_id);
-        if install.is_none() {
-            let bytes = Uuid::new_v4().into_bytes();
-            let mut id = [0u8; 16];
-            id.copy_from_slice(&bytes);
-            install = Some(id);
-            saved.installation_id = hex(&id);
-        }
-        if saved.sequence == 0 {
-            saved.sequence = 1;
-        }
-        let install = install.unwrap();
-        let _ = fs::write(&path, serde_json::to_vec(&saved).unwrap_or_default());
-        Self {
-            session: session.clone(),
-            http,
-            device_id: device_id.into(),
-            install,
-            saved: Arc::new(Mutex::new(saved)),
+/// A play on its way to Spotify. Its numbers are given once, so sending it again after a lost
+/// answer does not count it twice.
+#[derive(Clone, Serialize, Deserialize)]
+struct Outgoing {
+    report: PlayReport,
+    user: String,
+    sequence: u64,
+    ids: [[u8; 16]; 3],
+}
+
+/// Plays that were not sent yet. They outlive the app and a lost connection.
+struct Outbox {
+    dir: PathBuf,
+    saved: Saved,
+    install: [u8; 16],
+    waiting: Vec<Outgoing>,
+}
+
+/// After this long Spotify has closed the day, and more than this many is no listener.
+const KEEP_MS: u64 = 14 * 24 * 3600 * 1000;
+const KEEP: usize = 2000;
+
+impl Outbox {
+    fn open(dir: PathBuf) -> Self {
+        let read = |name: &str| fs::read(dir.join(name)).ok();
+        let mut saved = read("event_sender.json").and_then(|b| serde_json::from_slice::<Saved>(&b).ok()).unwrap_or_default();
+        let install = decode_hex16(&saved.installation_id).unwrap_or_else(|| Uuid::new_v4().into_bytes());
+        saved.installation_id = hex(&install);
+        saved.sequence = saved.sequence.max(1);
+        let waiting = read("unsent_plays.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let outbox = Self { dir, saved, install, waiting };
+        outbox.write("event_sender.json", &outbox.saved);
+        outbox
+    }
+    fn write(&self, name: &str, value: &impl Serialize) {
+        let path = self.dir.join(name);
+        let tmp = path.with_extension("tmp");
+        if fs::write(&tmp, serde_json::to_vec(value).unwrap_or_default()).is_ok() {
+            let _ = fs::rename(tmp, path);
         }
     }
-
-    pub fn report(&self, report: PlayReport) {
-        let sender = self.clone();
-        tokio::spawn(async move { sender.send(report).await });
+    fn add(&mut self, report: PlayReport, user: String) {
+        let sequence = self.saved.sequence;
+        // The play and its segment are two events.
+        self.saved.sequence = sequence.wrapping_add(2).max(1);
+        self.write("event_sender.json", &self.saved);
+        let ids = [0; 3].map(|_| Uuid::new_v4().into_bytes());
+        self.waiting.push(Outgoing { report, user, sequence, ids });
+        let extra = self.waiting.len().saturating_sub(KEEP);
+        self.waiting.drain(..extra);
+        self.write("unsent_plays.json", &self.waiting);
     }
+    fn next(&mut self, user: &str, now_ms: u64) -> Option<Outgoing> {
+        self.waiting.retain(|o| o.report.end_ms.saturating_add(KEEP_MS) > now_ms);
+        self.waiting.iter().find(|o| o.user == user).cloned()
+    }
+    fn done(&mut self, sequence: u64) {
+        self.waiting.retain(|o| o.sequence != sequence);
+        self.write("unsent_plays.json", &self.waiting);
+    }
+}
 
-    pub(super) async fn send(&self, report: PlayReport) {
-        let Some(username) = self.session.username().filter(|u| !u.is_empty()) else {
-            return;
-        };
-        let Ok(token) = self.session.token().await else {
-            return;
-        };
-        let (seq1, seq2) = {
-            let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
-            let seq1 = saved.sequence.max(1);
-            saved.sequence = seq1.wrapping_add(1).max(1);
-            let seq2 = saved.sequence;
-            saved.sequence = seq2.wrapping_add(1).max(1);
-            let path = data_dir().join("event_sender.json");
-            let _ = fs::write(&path, serde_json::to_vec(&*saved).unwrap_or_default());
-            (seq1, seq2)
-        };
-        let mut seq_input = Vec::with_capacity(self.install.len() + 1 + username.len());
-        seq_input.extend_from_slice(&self.install);
+impl Outgoing {
+    fn body(&self, install: &[u8; 16], device_id: &str) -> Vec<u8> {
+        let mut seq_input = install.to_vec();
         seq_input.push(b'_');
-        seq_input.extend_from_slice(username.as_bytes());
+        seq_input.extend_from_slice(self.user.as_bytes());
         let sequence_id = digest(&SHA1_FOR_LEGACY_USE_ONLY, &seq_input);
-        let mut playback_id = [0u8; 16];
-        let mut stream_id = [0u8; 16];
-        let mut trace_id = [0u8; 16];
-        playback_id.copy_from_slice(&Uuid::new_v4().into_bytes());
-        stream_id.copy_from_slice(&Uuid::new_v4().into_bytes());
-        trace_id.copy_from_slice(&Uuid::new_v4().into_bytes());
+        let [playback, stream, trace] = &self.ids;
+        let r = &self.report;
         let mut body = Vec::new();
-        let segment = event_body(
-            "RawCoreStreamSegment",
-            &core_data(
-                &report,
-                &self.device_id,
-                &playback_id,
-                &stream_id,
-                &trace_id,
-            ),
-            &report,
-            &self.install,
-            sequence_id.as_ref(),
-            seq1,
-        );
-        put_bytes(&mut body, 1, &segment);
-        let stream = event_body(
-            "RawCoreStream",
-            &stream_data(
-                &report,
-                &self.device_id,
-                &playback_id,
-                &stream_id,
-                &trace_id,
-            ),
-            &report,
-            &self.install,
-            sequence_id.as_ref(),
-            seq2,
-        );
-        put_bytes(&mut body, 1, &stream);
-        let presence = presence_body(&report);
-        let presence_url = format!("{PRESENCE}{username}");
-        let resume = resume_body(&report);
-        let history = self
-            .http
-            .post(URL)
+        for (n, name, data) in [
+            (0, "RawCoreStreamSegment", core_data(r, device_id, playback, stream, trace)),
+            (1, "RawCoreStream", stream_data(r, device_id, playback, stream, trace)),
+        ] {
+            put_bytes(&mut body, 1, &event_body(name, &data, r, install, sequence_id.as_ref(), self.sequence + n));
+        }
+        body
+    }
+}
+
+/// What became of an attempt to send a play.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sent {
+    Done,
+    /// Spotify does not want this one. Sending it again changes nothing.
+    Refused,
+    Later,
+}
+fn outcome(status: Option<u16>) -> Sent {
+    match status {
+        Some(200..=299) => Sent::Done,
+        Some(400 | 404 | 410 | 413 | 415 | 422) => Sent::Refused,
+        _ => Sent::Later,
+    }
+}
+fn wait_after(failures: u32) -> Duration {
+    Duration::from_secs((15u64 << failures.saturating_sub(1).min(6)).min(600))
+}
+
+/// Tells Spotify what was really listened to, so it shows up in the history, the recommendations
+/// and Wrapped. Works on its own: Connect may be off or offline.
+pub struct History {
+    on: watch::Sender<bool>,
+    end: watch::Sender<bool>,
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+impl History {
+    pub fn spawn(session: AuthSession, player: Player, device_id: String, on: bool) -> Self {
+        let (on, flag) = watch::channel(on);
+        let (end, mut ending) = watch::channel(false);
+        let (closed, ended) = std::sync::mpsc::channel();
+        // Tests have no listener.
+        let run = async move {
+            let mut outbox = Outbox::open(data_dir());
+            let mut tracker = PlayTracker::new();
+            let mut tick = tokio::time::interval(Duration::from_millis(250));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let (results, mut answers) = tokio::sync::mpsc::unbounded_channel::<(u64, Sent)>();
+            let (mut busy, mut failures, mut again) = (false, 0, Instant::now());
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = ending.changed() => break,
+                    Some((sequence, sent)) = answers.recv() => {
+                        busy = false;
+                        if sent == Sent::Later {
+                            failures += 1;
+                            again = Instant::now() + wait_after(failures);
+                        } else {
+                            failures = 0;
+                            outbox.done(sequence);
+                        }
+                        continue;
+                    }
+                    _ = tick.tick() => {}
+                }
+                let user = session.username().filter(|u| !u.is_empty());
+                let report = tracker.observe(&player.snapshot(), Instant::now(), timestamp());
+                if let Some((report, user)) = report.filter(|_| *flag.borrow()).zip(user.clone()) {
+                    outbox.add(report, user);
+                }
+                if busy || Instant::now() < again {
+                    continue;
+                }
+                let Some(next) = user.and_then(|user| outbox.next(&user, timestamp())) else { continue };
+                busy = true;
+                let (session, results) = (session.clone(), results.clone());
+                let (install, device_id) = (outbox.install, device_id.clone());
+                tokio::spawn(async move {
+                    let sent = send(&session, &next, &install, &device_id).await;
+                    let _ = results.send((next.sequence, sent));
+                });
+            }
+            // What plays now is sent with the next start.
+            let report = tracker.finish(Instant::now(), timestamp()).filter(|_| *flag.borrow());
+            if let Some((report, user)) = report.zip(session.username().filter(|u| !u.is_empty())) {
+                outbox.add(report, user);
+            }
+            let _ = closed.send(());
+        };
+        if !cfg!(test) {
+            tokio::spawn(run);
+        }
+        Self { on, end, ended }
+    }
+    pub fn enable(&self, on: bool) {
+        self.on.send_replace(on);
+    }
+    /// Waits until the last play is written down.
+    pub fn close(&self) {
+        if self.end.send(true).is_ok() {
+            let _ = self.ended.recv_timeout(Duration::from_millis(500));
+        }
+    }
+}
+
+async fn send(session: &AuthSession, play: &Outgoing, install: &[u8; 16], device_id: &str) -> Sent {
+    let Ok(token) = session.token().await else { return Sent::Later };
+    let client = stopify_core::proxy::client_builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::HeaderName::from_static("app-platform"),
+            HeaderValue::from_static("Win32"),
+        )]))
+        .user_agent(stopify_core::client::SPOTIFY_USER_AGENT)
+        .build();
+    let Ok(http) = client else { return Sent::Later };
+    let request = |request: reqwest::RequestBuilder, body| {
+        request
             .bearer_auth(&token)
             .header("Content-Type", "application/x-protobuf")
             .header("Accept", "application/x-protobuf")
             .body(body)
-            .send();
-        let social = self
-            .http
-            .put(presence_url)
-            .bearer_auth(&token)
-            .header("Content-Type", "application/x-protobuf")
-            .body(presence)
-            .send();
-        let revision = self
-            .http
-            .post(RESUME)
-            .bearer_auth(&token)
-            .header("Content-Type", "application/x-protobuf")
-            .header("Accept", "application/x-protobuf")
-            .body(resume)
-            .send();
-        let (history, social, revision) = tokio::join!(history, social, revision);
-        report_http("History HTTP", &history);
-        report_http("Presence HTTP", &social);
-        report_http("Resume HTTP", &revision);
+            .send()
+    };
+    let history = request(http.post(URL), play.body(install, device_id));
+    let social = request(http.put(format!("{PRESENCE}{}", play.user)), presence_body(&play.report));
+    let revision = request(http.post(RESUME), resume_body(&play.report));
+    let (history, social, revision) = tokio::join!(history, social, revision);
+    report_http("History HTTP", &history);
+    report_http("Presence HTTP", &social);
+    report_http("Resume HTTP", &revision);
+    let status = history.ok().map(|r| r.status().as_u16());
+    if status == Some(401) {
+        let _ = session.refresh_after_unauthorized(&token).await;
     }
+    outcome(status)
 }
 
 fn report_http(event: &'static str, result: &reqwest::Result<reqwest::Response>) {
@@ -663,6 +741,41 @@ mod tests {
             paused,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn unsent_plays_wait_on_disk_with_their_numbers() {
+        let dir = std::env::temp_dir().join(format!("stopify-outbox-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let play = |n: u64| PlayReport {
+            track_uri: format!("spotify:track:{n}"), context_uri: "spotify:album:a".into(), context_index: 0,
+            shuffle: false, start_ms: n, end_ms: n * 1000, duration_ms: 40_000,
+        };
+        let mut outbox = Outbox::open(dir.clone());
+        outbox.add(play(1), "mira".into());
+        outbox.add(play(2), "other".into());
+        outbox.add(play(3), "mira".into());
+        let first = outbox.next("mira", 5_000).unwrap();
+        let body = first.body(&outbox.install, "device");
+        // The app was closed before an answer came.
+        let mut outbox = Outbox::open(dir.clone());
+        let again = outbox.next("mira", 5_000).unwrap();
+        assert_eq!((&again.report, again.body(&outbox.install, "device") == body), (&play(1), true), "the same play, not a second one");
+        outbox.done(again.sequence);
+        let third = outbox.next("mira", 5_000).unwrap();
+        assert_eq!((third.report.clone(), third.sequence), (play(3), first.sequence + 4));
+        outbox.done(third.sequence);
+        assert!(outbox.next("mira", 5_000).is_none() && outbox.next("other", 5_000).is_some());
+        assert!(outbox.next("other", KEEP_MS + 2_001).is_none(), "too old to count");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_what_may_work_later_is_sent_again() {
+        assert_eq!([Some(200), Some(202)].map(outcome), [Sent::Done; 2]);
+        assert_eq!([None, Some(401), Some(429), Some(503)].map(outcome), [Sent::Later; 4]);
+        assert_eq!(outcome(Some(400)), Sent::Refused);
+        assert_eq!([1, 2, 3, 50].map(|n| wait_after(n).as_secs()), [15, 30, 60, 600]);
     }
 
     #[test]

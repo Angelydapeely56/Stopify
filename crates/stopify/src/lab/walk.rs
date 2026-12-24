@@ -181,7 +181,8 @@ impl Walk {
         let nodes = self.host.ctx.access_nodes();
         let top = nodes.iter().rev().find(|n| n.label == label).unwrap_or_else(|| panic!("no widget named {label:?}")).rect.top();
         // At the edge of the page, where no slider takes the wheel.
-        let at = self.app.0.v.floating[0].left() + 2.;
+        let v = &self.app.0.v;
+        let at = if css::spotify() { v.library_edge.right() + 12. } else { v.floating[0].left() + 2. };
         self.at(vec2(at, 200.));
         self.events(&[E::Scroll(vec2(0., y - top))]);
         self.wait().await;
@@ -1462,10 +1463,9 @@ async fn equalizer() {
     let band = |w: &Walk, hz: u32| w.node(&format!("{hz} Hz equalizer")).expect("a band").rect;
     let mut w = Walk::new(NORMAL).await;
     play_sound(&mut w, "water").await;
+    w.desk().v.unfolded.insert("equalizer");
     w.go(Route::Settings).await;
-    w.at(vec2(780., 300.));
-    w.events(&[E::Scroll(vec2(0., -370.))]);
-    w.wait().await;
+    w.scroll_to("Equalizer", 60.).await;
     let rest = vec2(330., 40.);
     w.at(rest);
     w.wait().await;
@@ -1577,11 +1577,9 @@ async fn equalizer_in_small_windows() {
     let extra = &mut w.desk().extra;
     (extra.eq_enabled, extra.eq_preamp, extra.eq_gains) = (true, Some(-3.5), [4.5, -2.5, 0., 1.5, -6., 6.]);
     (extra.eq_preset, extra.eq_effect) = (EQ_CUSTOM, 2);
+    w.desk().v.unfolded.insert("equalizer");
     w.go(Route::Settings).await;
-    w.at(vec2(400., 200.));
-    w.events(&[E::Scroll(vec2(0., -390.))]);
-    w.at(Vec2::ZERO);
-    w.wait().await;
+    w.scroll_to("Equalizer", 60.).await;
     w.save("9a-equalizer-small");
     for (width, tag) in [(856, "narrow"), (760, "narrowest")] {
         let mut w = Walk::new((width, 900)).await;
@@ -1590,11 +1588,9 @@ async fn equalizer_in_small_windows() {
         (extra.eq_enabled, extra.eq_pro, extra.eq_preamp, extra.eq_gains) = (true, true, Some(-3.5), [4.5, -2.5, 0., 1.5, -5.5, 6.]);
         (extra.eq_detail, extra.eq_preset, extra.eq_effect) = ([-1.5, 3.5, -4.5, 2.5, -3.5, 5.5], EQ_CUSTOM, 2);
         w.desk().v.pane = Pane::Queue;
+        w.desk().v.unfolded.insert("equalizer");
         w.go(Route::Settings).await;
-        w.at(vec2(300., 300.));
-        w.events(&[E::Scroll(vec2(0., -390.))]);
-        w.at(Vec2::ZERO);
-        w.wait().await;
+        w.scroll_to("Equalizer", 60.).await;
         w.click("Save as preset");
         w.frames(2);
         w.click("Preset name");
@@ -1670,6 +1666,10 @@ async fn zoom_in_settings() {
 async fn settings_at_every_size() {
     const CLOSE: &str = "Close button should minimize the Stopify window";
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal"), (WIDE, "wide"), ((2560, 1400), "huge")] {
+        // One size alone, so that several can run next to each other.
+        if std::env::var("LAB_SIZE").is_ok_and(|only| only != tag) {
+            continue;
+        }
         let mut w = Walk::playing(size).await;
         w.go(Route::Settings).await;
         w.save(&format!("90-{tag}-settings"));
@@ -2142,4 +2142,119 @@ async fn pages_come_ahead() {
         assert_eq!(title(&mut w), then);
         assert!(w.desk().v.stale.is_empty() && w.desk().loading.is_empty() && w.desk().errors.is_empty());
     }
+}
+async fn arranged(tag: &str) -> (Walk, Skin, String) {
+    let skin = if std::env::var("LAB_SKIN").is_ok_and(|s| s == "spotify") { (Skin::Spotify, "spotify") } else { (Skin::Glass, "glass") };
+    let mut w = Walk::playing(NORMAL).await;
+    w.desk().extra.skin = Some(skin.0);
+    w.desk().look = Look::of(skin.0);
+    w.go(Route::Settings).await;
+    (w, skin.0, format!("130-{}-{tag}", skin.1))
+}
+/// What the listener can arrange: the settings themselves, the home page, the bar and the volume.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn settings_in_order() {
+    let (mut w, _, tag) = arranged("sound").await;
+    let shot = |w: &Walk, name: &str| w.save(&format!("{tag}-{name}"));
+    let tops = |w: &Walk, names: &[&str]| names.iter().map(|n| w.node_anywhere(n).unwrap_or_else(|| panic!("no {n:?}")).rect.top()).collect::<Vec<_>>();
+    shot(&w, "a-top");
+    let order = tops(&w, &["Sign out", "Normalize volume", "Equalizer", "Crossfade songs", "Gapless playback", "Spotify Connect", "Sections on the home page", "Dracula", "Reduce motion", "Keyboard shortcuts", "Download folder", "Copy debug info"].map(|n| if n == "Download folder" { "Change…" } else { n }));
+    assert!(order.is_sorted(), "{order:?}");
+    assert!(!w.desk().extra.eq_enabled && w.node_anywhere("Save as preset").is_none(), "the equalizer is off and closed");
+    // The list of qualities is as tall as what is in it.
+    w.scroll_to("Normalize volume", 330.).await;
+    w.click("Automatic");
+    w.wait().await;
+    shot(&w, "b-quality");
+    w.tap(Key::Escape);
+    w.wait().await;
+    w.click("Loud");
+    w.wait().await;
+    assert!(w.desk().extra.volume_level == VolumeLevel::Loud && w.desk().player.equalizer().level() == Some(-11.));
+    w.click("Normalize volume");
+    w.wait().await;
+    assert!(w.desk().player.equalizer().level().is_none() && w.node_anywhere("Loud").is_none());
+    w.click("Normalize volume");
+    w.scroll_to("Crossfade songs", 300.).await;
+    w.click("Crossfade songs");
+    w.wait().await;
+    let slider = w.node("Crossfade length").expect("a slider").rect;
+    w.press(vec2(slider.right() - 1., slider.center().y));
+    w.wait().await;
+    assert_eq!(w.desk().extra.crossfade_secs(), MAX_CROSSFADE);
+    shot(&w, "c-playback");
+    w.scroll_to("Equalizer", 120.).await;
+    w.click("Equalizer");
+    w.wait().await;
+    assert!(w.node("Save as preset").is_some());
+    shot(&w, "d-equalizer");
+    let fold = w.top("Equalizer");
+    w.press(fold);
+    w.wait().await;
+    assert!(w.node_anywhere("Save as preset").is_none());
+}
+/// The home page goes by what is chosen in Settings.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn home_in_order() {
+    let (mut w, _, tag) = arranged("home").await;
+    let shot = |w: &Walk, name: &str| w.save(&format!("{tag}-{name}"));
+    w.scroll_to("Sections on the home page", 120.).await;
+    w.click("Sections on the home page");
+    w.wait().await;
+    w.click("Move up: Made for you");
+    w.wait().await;
+    w.click("New releases for you");
+    w.wait().await;
+    shot(&w, "e-sections");
+    w.go(Route::home()).await;
+    assert!(w.node_anywhere("New releases for you").is_none());
+    shot(&w, "f-home");
+    w.go(Route::Settings).await;
+    w.scroll_to("Keyboard shortcuts", 300.).await;
+    w.click("Keyboard shortcuts");
+    w.wait().await;
+    shot(&w, "g-shortcuts");
+}
+/// The bar over the whole window, and lyrics without a hole above the first line.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn bar_and_lyrics() {
+    let (mut w, skin, tag) = arranged("bar").await;
+    let shot = |w: &Walk, name: &str| w.save(&format!("{tag}-{name}"));
+    if skin == Skin::Glass {
+        w.desk().extra.wide_bar = true;
+        w.desk().v.pane = Pane::Queue;
+        w.go(Route::home()).await;
+        let (bar, screen) = (w.desk().v.floating[0], w.host.ctx.screen);
+        assert!((bar.width() - screen.width() + 2. * w.desk().look.gap).abs() < 1., "{bar:?}");
+        shot(&w, "h-wide");
+    }
+    w.desk().v.pane = Pane::Lyrics;
+    w.desk().player.seek_ms(0);
+    w.wait().await;
+    shot(&w, "i-lyrics");
+    w.desk().player.seek_ms(74_000);
+    w.wait().await;
+    shot(&w, "j-lyrics-later");
+}
+/// The new languages, in a normal and in a small window.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn new_languages() {
+    use i18n::Language::*;
+    let only = std::env::var("LAB_LANG").unwrap_or_default();
+    for language in [Portuguese, Italian, Turkish, Hindi, Chinese, Japanese].into_iter().filter(|l| only.is_empty() || l.code() == only) {
+        for (size, tag) in [(NORMAL, "normal"), (SMALL, "small")] {
+            let mut w = Walk::playing(size).await;
+            i18n::set(language);
+            w.host.ctx.text.set_locale(language.code());
+            w.go(Route::Settings).await;
+            w.save(&format!("140-{}-{tag}-settings", language.code()));
+            w.scroll_to(tr("Gapless playback"), 260.).await;
+            w.save(&format!("140-{}-{tag}-playback", language.code()));
+        }
+    }
+    i18n::set(English);
 }

@@ -235,6 +235,13 @@ impl Selection {
     }
 }
 
+/// What was queued by hand in a `set_queue` command.
+fn queued(c: &Value) -> Vec<String> {
+    let by_hand = |t: &&Value| t["provider"] == "queue" || t["metadata"]["is_queued"] == "true";
+    let tracks = c["next_tracks"].as_array().into_iter().flatten();
+    tracks.filter(by_hand).map(|t| text(&t["uri"]).to_owned()).filter(|uri| item(uri)).collect()
+}
+
 fn options(c: &Value, player: &Player) -> bool {
     let shuffle = c["shuffling_context"].as_bool();
     let context = c["repeating_context"].as_bool();
@@ -334,6 +341,21 @@ pub(super) async fn apply(
         "set_options" => {
             options(c, player).then_some(())?;
         }
+        // The phone sends the whole list after moving or removing something in it. Only what was
+        // queued by hand is a list of its own here; the rest follows from what plays.
+        "set_queue" => {
+            let uris: Vec<String> = queued(c);
+            let tracks = if uris.is_empty() { vec![] } else { load_tracks(&jobs.api, &uris).await };
+            if tracks.is_empty() && !uris.is_empty() {
+                return None;
+            }
+            player.send(PlayerCommand::ClearQueue);
+            for track in tracks.into_iter().filter(Track::is_playable) {
+                player.add_to_queue(track);
+            }
+        }
+        // Only says that the list which plays has changed elsewhere.
+        "update_context" => {}
         "add_to_queue" | "play_as_next_in_queue" => {
             let uri = text(&c["track"]["uri"]);
             if !item(uri) {
@@ -359,6 +381,19 @@ pub(super) async fn apply(
 mod tests {
     use super::*;
     const URI: &str = "spotify:track:3zOYmiNOuyDL0ClxJcEJ0T";
+
+    #[test]
+    fn a_queue_from_the_phone_keeps_only_what_was_queued_by_hand() {
+        let [a, b, c] = ["3FZoov0ORtnr8TznSNI1y2", "3zOYmiNOuyDL0ClxJcEJ0T", "7ouMYWpwJ422jRcDASZB7P"].map(|id| format!("spotify:track:{id}"));
+        let sent = json!({"endpoint": "set_queue", "next_tracks": [
+            {"uri": b, "provider": "queue"},
+            {"uri": a, "metadata": {"is_queued": "true"}},
+            {"uri": "spotify:delimiter", "provider": "queue"},
+            {"uri": c, "provider": "context"},
+        ]});
+        assert_eq!(queued(&sent), [b, a]);
+        assert!(queued(&json!({"endpoint": "set_queue"})).is_empty());
+    }
 
     #[test]
     fn select_duplicate_by_uid() {
