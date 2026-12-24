@@ -131,7 +131,7 @@ mod imp {
         let mut text = [0u16; 64];
         let len = GetWindowTextW(hwnd, &mut text);
         if len > 0
-            && String::from_utf16_lossy(&text[..len as usize]) == "Rustify"
+            && String::from_utf16_lossy(&text[..len as usize]) == "Stopify"
             && is_player(window_pid(hwnd))
             && !search.found.contains(&hwnd)
         {

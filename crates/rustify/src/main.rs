@@ -421,7 +421,7 @@ impl Rustify {
                     }
                 }
                 _ => {
-                    welcome_header(ui, tr("Rustify"), tr("Connecting to Spotify…"), t, true);
+                    welcome_header(ui, tr("Stopify"), tr("Connecting to Spotify…"), t, true);
                     ui.in_rect("busy", sub(a, w * 0.5 - 14., 210., 28., 28.), |ui| {
                         ui.spinner();
                     });
@@ -799,7 +799,7 @@ fn run_app() -> Result<(), String> {
         Options {
             #[cfg(windows)]
             visible: !app.start_minimized,
-            title: tr("Rustify").into(),
+            title: tr("Stopify").into(),
             app_id: "rustify".into(),
             icon: Some(chrome::app_icon()),
             size: (1340. * USUAL, 844. * USUAL),
@@ -827,7 +827,7 @@ fn report_startup_error(error: &str) {
             .encode_utf16()
             .chain(Some(0))
             .collect();
-        let title: Vec<u16> = tr("Rustify").encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = tr("Stopify").encode_utf16().chain(Some(0)).collect();
         unsafe {
             MessageBoxW(
                 None,

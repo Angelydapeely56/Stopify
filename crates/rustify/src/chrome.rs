@@ -318,7 +318,7 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     text(
         &mut ui,
         rect(24., 7., 100., 26.),
-        "Rustify",
+        "Stopify",
         13.,
         Weight::Bold,
         text_color(),
@@ -451,33 +451,50 @@ pub fn controls(ctx: &mut Context, w: &Window) {
     }
 }
 
-/// Rounded five-bar mark matching the native title strip.
+/// Spotify-style green circle icon with three tilted curved soundwave bars.
 pub fn app_icon() -> rust_glass::WindowIcon {
-    let mut rgba = Vec::with_capacity(64 * 64 * 4);
-    for y in 0..64 {
-        for x in 0..64 {
-            let dx = (x as f32 - 31.5).abs();
-            let dy = (y as f32 - 31.5).abs();
-            let dist = ((dx - 14.).max(0.)).hypot((dy - 14.).max(0.));
-            let alpha = ((17.5 - dist).clamp(0., 1.) * 255.) as u8;
-            let bar = [6., 12., 18., 10., 5.]
-                .into_iter()
-                .enumerate()
-                .any(|(i, h)| {
-                    let col = 11.5 + i as f32 * 10.;
-                    (x as f32 - col).hypot((dy - h).max(0.)) < 3.2
-                });
-            let pixel = if bar {
-                [248, 240, 255, 255]
-            } else {
-                [75 + y / 2, 36 + y / 2, 156 + y, alpha]
-            };
-            rgba.extend_from_slice(&pixel);
+    const N: usize = 64;
+    let mut rgba = Vec::with_capacity(N * N * 4);
+    for y in 0..N {
+        for x in 0..N {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            let dx = fx - 32.0;
+            let dy = fy - 32.0;
+            let dist = dx.hypot(dy);
+            let alpha = ((31.2 - dist).clamp(0.0, 1.0) * 255.0) as u8;
+            // Subtle tilt matching the Spotify mark.
+            let ang = -0.17f32;
+            let rx = dx * ang.cos() - dy * ang.sin();
+            let ry = dx * ang.sin() + dy * ang.cos();
+            let mut dark = 0.0f32;
+            for (cy, rad, thick, half_span) in [
+                (38.0f32, 46.0f32, 3.3f32, 20.0f32),
+                (40.0f32, 37.5f32, 2.8f32, 16.5f32),
+                (41.5f32, 29.0f32, 2.4f32, 13.0f32),
+            ] {
+                let d_arc = rx.hypot(ry - cy);
+                let span_x = rx.abs();
+                if span_x <= half_span {
+                    let edge = thick - (d_arc - rad).abs();
+                    dark = dark.max(edge.clamp(0.0, 1.0));
+                } else {
+                    // Rounded end caps.
+                    let ex = if rx > 0.0 { half_span } else { -half_span };
+                    let ey = cy - (rad * rad - half_span * half_span).max(0.0).sqrt();
+                    let cap = thick - (rx - ex).hypot(ry - ey);
+                    dark = dark.max(cap.clamp(0.0, 1.0));
+                }
+            }
+            let r = (0x1d as f32 * (1.0 - dark) + 0x12 as f32 * dark) as u8;
+            let g = (0xb9 as f32 * (1.0 - dark) + 0x12 as f32 * dark) as u8;
+            let b = (0x54 as f32 * (1.0 - dark) + 0x12 as f32 * dark) as u8;
+            rgba.extend_from_slice(&[r, g, b, alpha]);
         }
     }
     rust_glass::WindowIcon {
-        width: 64,
-        height: 64,
+        width: N as u32,
+        height: N as u32,
         rgba,
     }
 }
