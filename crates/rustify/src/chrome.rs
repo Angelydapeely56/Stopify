@@ -451,51 +451,18 @@ pub fn controls(ctx: &mut Context, w: &Window) {
     }
 }
 
-/// Spotify-style green circle icon with three tilted curved soundwave bars.
+/// Embedded Stopify app icon loaded from `assets/rustify_logo.png`.
 pub fn app_icon() -> rust_glass::WindowIcon {
-    const N: usize = 64;
-    let mut rgba = Vec::with_capacity(N * N * 4);
-    for y in 0..N {
-        for x in 0..N {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let dx = fx - 32.0;
-            let dy = fy - 32.0;
-            let dist = dx.hypot(dy);
-            let alpha = ((31.2 - dist).clamp(0.0, 1.0) * 255.0) as u8;
-            // Subtle tilt matching the Spotify mark.
-            let ang = -0.17f32;
-            let rx = dx * ang.cos() - dy * ang.sin();
-            let ry = dx * ang.sin() + dy * ang.cos();
-            let mut dark = 0.0f32;
-            for (cy, rad, thick, half_span) in [
-                (38.0f32, 46.0f32, 3.3f32, 20.0f32),
-                (40.0f32, 37.5f32, 2.8f32, 16.5f32),
-                (41.5f32, 29.0f32, 2.4f32, 13.0f32),
-            ] {
-                let d_arc = rx.hypot(ry - cy);
-                let span_x = rx.abs();
-                if span_x <= half_span {
-                    let edge = thick - (d_arc - rad).abs();
-                    dark = dark.max(edge.clamp(0.0, 1.0));
-                } else {
-                    // Rounded end caps.
-                    let ex = if rx > 0.0 { half_span } else { -half_span };
-                    let ey = cy - (rad * rad - half_span * half_span).max(0.0).sqrt();
-                    let cap = thick - (rx - ex).hypot(ry - ey);
-                    dark = dark.max(cap.clamp(0.0, 1.0));
-                }
-            }
-            let r = (0x1d as f32 * (1.0 - dark) + 0x12 as f32 * dark) as u8;
-            let g = (0xb9 as f32 * (1.0 - dark) + 0x12 as f32 * dark) as u8;
-            let b = (0x54 as f32 * (1.0 - dark) + 0x12 as f32 * dark) as u8;
-            rgba.extend_from_slice(&[r, g, b, alpha]);
-        }
-    }
+    const PNG: &[u8] = include_bytes!("../../../assets/rustify_logo.png");
+    let img = image::load_from_memory(PNG)
+        .expect("decode embedded app icon")
+        .resize_exact(64, 64, image::imageops::FilterType::Triangle)
+        .into_rgba8();
+    let (width, height) = img.dimensions();
     rust_glass::WindowIcon {
-        width: N as u32,
-        height: N as u32,
-        rgba,
+        width,
+        height,
+        rgba: img.into_raw(),
     }
 }
 
