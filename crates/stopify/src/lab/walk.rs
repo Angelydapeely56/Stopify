@@ -755,7 +755,8 @@ async fn spotify_version_at_every_size() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs STOPIFY_FIXTURE and a GPU"]
 async fn spotify_bar_tempo() {
-    for (size, fits) in [(NORMAL, true), (SMALL, true), ((520, 480), false)] {
+    // A window below the least size shows the same, only smaller.
+    for size in [NORMAL, SMALL, (520, 480)] {
         let tag = format!("{}x{}", size.0, size.1);
         let mut w = Walk::playing(size).await;
         w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
@@ -767,12 +768,6 @@ async fn spotify_bar_tempo() {
         let on_bar = |r: Rect| r.top() >= screen.bottom() - 81. && r.bottom() <= screen.bottom() + 1.;
         let node = |s: &str| w.host.ctx.access_nodes().iter().rev().find(|n| n.label == s && on_bar(n.rect)).map(|n| n.rect);
         let tempo_a = node(&label);
-        if !fits {
-            assert!(tempo_a.is_none(), "{tag}: no room for the tempo: {tempo_a:?}");
-            assert!(node(&song.title).is_some(), "{tag}: the song is still there");
-            w.save(&format!("sp-bar-{tag}-narrow"));
-            continue;
-        }
         let tempo_a = tempo_a.unwrap_or_else(|| panic!("{tag}: the bar shows {label:?}"));
         let title_a = node(&song.title).unwrap_or_else(|| panic!("{tag}: the song title"));
         let seek = node("Seek").unwrap_or_else(|| panic!("{tag}: the seek line"));
@@ -1204,8 +1199,13 @@ async fn zoom_by_keys() {
     assert_eq!((w.host.ctx.pixels_per_point, w.desk().v.query.as_str()), (0.5, ""));
     w.events(&vec![E::Key(Key::Char('+')); 55]);
     w.frames(2);
-    assert_eq!(w.host.ctx.pixels_per_point, 3.);
+    // As far as the window has room for the layout, and from there down at once.
+    let most = NORMAL.1 as f32 / MIN_SIZE.1;
+    assert_eq!(w.host.ctx.pixels_per_point, most);
     w.save("76-zoom-in");
+    w.key(Key::Char('-'), true, false);
+    w.frames(2);
+    assert_eq!(w.host.ctx.pixels_per_point, 1.55);
     w.key(Key::Char('0'), true, false);
     w.frames(2);
     assert_eq!(w.host.ctx.pixels_per_point, 1.);
@@ -1660,7 +1660,7 @@ async fn zoom_in_settings() {
     assert_eq!(w.desk().extra.percent(), 100);
     w.events(&[E::PointerUp]);
     w.frames(3);
-    assert_eq!(w.host.ctx.pixels_per_point, 3.);
+    assert_eq!((w.desk().extra.percent(), w.host.ctx.pixels_per_point), (300, NORMAL.1 as f32 / MIN_SIZE.1));
     w.key(Key::Char('0'), true, false);
     w.frames(3);
     assert_eq!(w.host.ctx.pixels_per_point, 1.);
@@ -2106,4 +2106,40 @@ async fn small_windows_on_glass() {
 #[ignore = "needs STOPIFY_FIXTURE and a GPU"]
 async fn small_windows_on_panels() {
     small(Skin::Spotify, "spotify").await;
+}
+/// Pages load while the pointer rests on what opens them, and show what is known of them first.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn pages_come_ahead() {
+    let mut w = Walk::playing(NORMAL).await;
+    let r = Route::item("spotify:artist:juno");
+    assert!(!w.desk().pages.contains_key(&r));
+    let card = w.top("Juno Vale");
+    w.at(card);
+    w.frames(3);
+    assert!(!w.desk().loading.contains_key(&r) && !w.desk().pages.contains_key(&r), "passing over a card loads nothing");
+    w.frames(10);
+    w.wait().await;
+    assert!(w.desk().pages.contains_key(&r) && w.desk().route == Route::home());
+    assert!(w.desk().v.foreseen.is_empty());
+    // The page from the disk is there until the current one is, also when that one never comes.
+    let r = list("m_known");
+    let page = |title: &str| Page::List(PlaylistPage { uri: r.uri().into(), title: title.into(), ..Default::default() });
+    let title = |w: &mut Walk| match w.desk().pages.get(&r).map(AsRef::as_ref) {
+        Some(Page::List(l)) => l.title.clone(),
+        _ => String::new(),
+    };
+    for (id, answer, then) in [(9001, Ok(Arc::new(page("Now"))), "Now"), (9002, Err("offline"), "Before")] {
+        w.desk().pages.remove(&r);
+        w.desk().loading.insert(r.clone(), id);
+        w.desk().jobs.send(Event::Known(r.clone(), id - 1, page("Of another request")));
+        w.desk().jobs.send(Event::Known(r.clone(), id, page("Before")));
+        w.frames(2);
+        assert_eq!(title(&mut w), "Before");
+        w.desk().jobs.send(Event::Page(r.clone(), id, answer));
+        w.desk().jobs.send(Event::Known(r.clone(), id, page("Too late")));
+        w.frames(2);
+        assert_eq!(title(&mut w), then);
+        assert!(w.desk().v.stale.is_empty() && w.desk().loading.is_empty() && w.desk().errors.is_empty());
+    }
 }

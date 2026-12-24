@@ -283,6 +283,8 @@ pub struct Context {
     pub screen: Rect,
     /// Physical pixels per point, from the display scale.
     pub pixels_per_point: f32,
+    /// The zoom in use: the one of the app, as far as the window has room for it.
+    pub zoom: f32,
     /// Color behind everything.
     pub clear_color: Color,
     /// How far glass may be simplified to keep up with the display. Windows
@@ -380,6 +382,7 @@ impl Context {
             frame: 0,
             screen: Rect::default(),
             pixels_per_point: 1.0,
+            zoom: f32::INFINITY,
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
             cursor: Cursor::Default,

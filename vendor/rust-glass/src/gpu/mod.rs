@@ -384,7 +384,7 @@ fn shape_extent(s: &ShapeInst) -> Px {
 }
 
 /// FNV-1a over 32 bit words.
-fn hash_bytes(h: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn hash_bytes(h: u64, bytes: &[u8]) -> u64 {
     let mut h = h;
     for w in bytes.chunks(4) {
         let mut v = [0u8; 4];
@@ -1664,7 +1664,7 @@ impl Renderer {
     }
 
     /// The quality step in use: 0 full, 1 reduced, 2 low.
-    fn quality_step(&self) -> u32 {
+    pub(crate) fn quality_step(&self) -> u32 {
         if self.quality == Quality::Auto { self.auto.step } else { self.quality.step() }
     }
 

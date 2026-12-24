@@ -72,7 +72,8 @@ impl Headless {
     /// renders it.
     pub fn step(&mut self, app: &mut dyn App, dt: f64, events: &[Event]) {
         self.time += dt;
-        let ppp = self.ppp * app.zoom();
+        self.ctx.zoom = app.zoom();
+        let ppp = self.ppp * self.ctx.zoom;
         let size = vec2(self.size.0 as f32, self.size.1 as f32) / ppp;
         let t0 = std::time::Instant::now();
         run_ui(&mut self.ctx, app, &self.info, size, ppp, self.time, events);

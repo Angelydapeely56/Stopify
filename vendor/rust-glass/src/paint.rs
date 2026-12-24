@@ -141,6 +141,26 @@ pub(crate) struct DrawData {
     pub quality: crate::gpu::Quality,
 }
 
+impl DrawData {
+    /// The same for frames that look the same. The time only moves what is drawn again anyway.
+    pub fn hash(&self, corner: f32) -> u64 {
+        use crate::gpu::hash_bytes;
+        use bytemuck::{bytes_of, cast_slice};
+        let mut h = hash_bytes(0xcbf2_9ce4_8422_2325, cast_slice(&self.shapes));
+        for part in [cast_slice(&self.glasses), cast_slice(&self.gshapes), cast_slice(&self.masks), bytes_of(&self.clear), bytes_of(&self.light), bytes_of(&self.ppp), bytes_of(&corner)] {
+            // The length keeps the parts apart.
+            h = hash_bytes(hash_bytes(h, &(part.len() as u32).to_le_bytes()), part);
+        }
+        for c in &self.cmds {
+            h = match c {
+                Cmd::Shapes { start, end, image } => hash_bytes(h, cast_slice(&[1, *start, *end, image.0])),
+                Cmd::Glass { index, probe } => hash_bytes(h, cast_slice(&[2, *index, *probe])),
+            };
+        }
+        hash_bytes(h, &[self.quality as u8])
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Paint {
     pub ppp: f32,

@@ -307,6 +307,11 @@ impl Default for TextEngine {
 }
 
 impl TextEngine {
+    /// Glyphs wait to be uploaded.
+    pub(crate) fn has_news(&self) -> bool {
+        self.atlas_reset || !self.uploads.is_empty()
+    }
+
     /// Loads the system fonts and picks the interface font of the platform.
     pub fn new() -> Self {
         let mut db = fontdb::Database::new();

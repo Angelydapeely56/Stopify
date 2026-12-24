@@ -7,14 +7,18 @@ pub fn volume_label(value: f32) -> String {
 
 pub fn zoom_input(ctx: &mut Context, current: u16) -> Option<u16> {
     let mut next = i32::from(current);
+    // A small window shows less than was asked for. From there it goes down at once, and not up.
+    let shown = ((ctx.zoom * 20.).ceil() * 5.).min(1000.) as i32;
+    let over = i32::from(current) > shown;
+    let step = |n: i32, by: i32| if !over { n + by } else if by < 0 { n.min(shown) + by } else { n };
     let bump = |n: i32| n.clamp(i32::from(MIN_ZOOM), i32::from(MAX_ZOOM));
     ctx.input.keys.retain(|(key, m)| {
         if !m.command || m.alt {
             return true;
         }
         next = match *key {
-            Key::Char('+' | '=') => bump(next + 5),
-            Key::Char('-' | '_') => bump(next - 5),
+            Key::Char('+' | '=') => bump(step(next, 5)),
+            Key::Char('-' | '_') => bump(step(next, -5)),
             Key::Char('0') => 100,
             _ => return true,
         };
@@ -29,7 +33,9 @@ pub fn zoom_input(ctx: &mut Context, current: u16) -> Option<u16> {
         let total = wheel + if ctx.time - last < 0.35 { rest } else { 0. };
         let ticks = (total / 56.).trunc().clamp(-50., 50.) as i32;
         ctx.set(id, (ctx.time, total % 56.));
-        next = bump(next + ticks * 5);
+        if ticks != 0 {
+            next = bump(step(next, ticks * 5));
+        }
     }
     (next != i32::from(current)).then_some(next as u16)
 }
@@ -91,6 +97,14 @@ mod tests {
             assert!(ctx.input.keys.is_empty());
             ctx.end_frame();
         }
+        // The window has room for 156 % only.
+        ctx.zoom = 1.56;
+        for (key, before, expected) in [('+', 300, 300), ('-', 300, 155), ('-', 160, 155), ('+', 155, 160), ('+', 160, 165), ('+', 165, 165), ('0', 300, 100)] {
+            ctx.begin_frame(vec2(800., 600.), 1., 0.1, &[ctrl.clone(), Event::Key(Key::Char(key))]);
+            assert_eq!(zoom_input(&mut ctx, before).unwrap_or(before), expected, "{key} at {before}");
+            ctx.end_frame();
+        }
+        ctx.zoom = 1.;
         ctx.begin_frame(
             vec2(800., 600.),
             1.,
