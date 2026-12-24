@@ -1,4 +1,4 @@
-# Rustify 0.1.8
+# Stopify 0.1.8
 
 ## What’s new
 

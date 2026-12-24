@@ -1420,8 +1420,8 @@ mod tests {
         remember_version(&dir, CURRENT_VERSION);
         assert!(!pending_news(&dir, CURRENT_VERSION));
         fs::remove_dir_all(dir).unwrap();
-        assert!(include_str!("../../../RELEASE_NOTES.md")
-            .starts_with(&format!("# Rustify {CURRENT_VERSION}")));
+        // The release workflow asks for the same.
+        assert_eq!(include_str!("../../../RELEASE_NOTES.md").lines().next(), Some(&*format!("# Stopify {CURRENT_VERSION}")));
         assert!((1..=3).contains(&highlights().count()));
     }
 

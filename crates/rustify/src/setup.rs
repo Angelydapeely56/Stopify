@@ -53,7 +53,7 @@ pub fn startup() -> Option<Result<(), String>> {
     }
     let existing = install::registered();
     if remove && !install::installed(&exe) {
-        return Some(Err(tr("Rustify is not installed here.").into()));
+        return Some(Err(tr("Stopify is not installed here.").into()));
     }
     let dir = existing
         .as_deref()
@@ -70,9 +70,9 @@ pub fn startup() -> Option<Result<(), String>> {
     Some(run(
         Options {
             title: if remove {
-                tr("Uninstall Rustify")
+                tr("Uninstall Stopify")
             } else {
-                tr("Rustify Setup")
+                tr("Stopify Setup")
             }
             .into(),
             icon: Some(chrome::app_icon()),
@@ -152,7 +152,7 @@ impl Setup {
                     self.finishing = false;
                     self.existing = true;
                     self.error =
-                        tr("Installed. Couldn’t start Rustify. Try the Start menu.").into();
+                        tr("Installed. Couldn’t start Stopify. Try the Start menu.").into();
                 } else {
                     ctx.host_commands.push(HostCommand::Close);
                 }
@@ -227,16 +227,16 @@ impl Setup {
         let w = a.width();
         let busy = self.task.is_some() || self.finishing;
         let title = if self.remove {
-            tr("Uninstall Rustify?")
+            tr("Uninstall Stopify?")
         } else if self.existing {
-            tr("Reinstall Rustify")
+            tr("Reinstall Stopify")
         } else {
-            tr("Install Rustify")
+            tr("Install Stopify")
         };
         let subtitle = if self.remove {
             tr("This removes the app and its shortcuts.").into()
         } else if self.existing {
-            tr("Reinstall closes any open Rustify window first.").into()
+            tr("Reinstall closes any open Stopify window first.").into()
         } else {
             tf(
                 "For your Windows account  ·  {version}",
@@ -266,9 +266,9 @@ impl Setup {
         }
         if busy {
             let msg = if self.remove {
-                tr("Removing Rustify…")
+                tr("Removing Stopify…")
             } else {
-                tr("Installing Rustify…")
+                tr("Installing Stopify…")
             };
             center(
                 ui,

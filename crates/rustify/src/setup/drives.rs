@@ -57,7 +57,7 @@ pub(super) fn check_space(dir: &Path, required: u64) -> Result<(), String> {
     if let Some(parent) = dir.ancestors().find(|p| p.is_dir()) {
         if space(&HSTRING::from(parent.as_os_str())).is_some_and(|(free, _)| free < required) {
             return Err(tf(
-                "Not enough free space. Rustify needs {size}.",
+                "Not enough free space. Stopify needs {size}.",
                 &[("size", &size(required))],
             ));
         }

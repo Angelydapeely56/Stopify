@@ -2,14 +2,14 @@
 //! window forward instead of creating another copy.
 use std::time::{Duration, Instant};
 
-/// Installed copies are called `Rustify.exe`, downloaded ones carry the version
-/// and platform in their name.
+/// Installed copies are called `Rustify.exe`, downloaded ones `Stopify` or `Rustify` with the version
+/// and more in their name.
 #[cfg(any(windows, test))]
 fn player_file(path: &std::path::Path) -> bool {
     let name = path.to_string_lossy().to_ascii_lowercase();
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     name.strip_suffix(".exe")
-        .and_then(|name| name.strip_prefix("rustify"))
+        .and_then(|name| name.strip_prefix("stopify").or_else(|| name.strip_prefix("rustify")))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ' ', '(', '_', '.']))
         && !name.starts_with("rustify-cli")
 }
@@ -420,6 +420,7 @@ mod tests {
         for path in [
             r"C:\Users\a\AppData\Local\Programs\Rustify\Rustify.exe",
             r"C:\Users\a\Downloads\Rustify-0.1.7-windows-x86_64.exe",
+            r"C:\Users\a\Downloads\Stopify-0.2.0-Setup.exe",
             r"C:\Users\a\Downloads\rustify-0.1.7-windows-x86_64 (1).exe",
         ] {
             assert!(player_file(Path::new(path)), "{path}");

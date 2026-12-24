@@ -14,6 +14,11 @@ use windows::{
 use windows_registry::{Transaction, CURRENT_USER};
 
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustify";
+/// The folder, the program and the key above keep the name they always had, so that a new version
+/// replaces the installed one.
+const LINK: &str = "Stopify.lnk";
+/// What the shortcuts were called before.
+const OLD_LINK: &str = "Rustify.lnk";
 const TRAILER: &[u8; 16] = b"Rustify.Setup.v1";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -33,7 +38,7 @@ fn copy_payload(source: &Path, dest: &Path) -> Result<()> {
     input.rewind()?;
     let mut output = File::create_new(dest)?;
     if io::copy(&mut input.take(size), &mut output)? != size {
-        return Err(tr("Incomplete installer. Download Rustify again.").into());
+        return Err(tr("Incomplete installer. Download Stopify again.").into());
     }
     output.sync_all()?;
     Ok(())
@@ -123,7 +128,7 @@ fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
             let ours = same_target(Path::new(&path_text), exe);
             if create && !ours {
                 return Err(
-                    tr("A different Rustify shortcut already exists. Rename it first.").into(),
+                    tr("A different Stopify shortcut already exists. Rename it first.").into(),
                 );
             }
             if !create && ours {
@@ -152,11 +157,11 @@ impl Locations {
     fn user(desktop: bool) -> Result<Self> {
         Ok(Self {
             key: KEY.into(),
-            menu: folder(&FOLDERID_Programs)?.join("Rustify.lnk"),
+            menu: folder(&FOLDERID_Programs)?.join(LINK),
             desktop: desktop
                 .then(|| folder(&FOLDERID_Desktop))
                 .transpose()?
-                .map(|p| p.join("Rustify.lnk")),
+                .map(|p| p.join(LINK)),
         })
     }
 
@@ -209,8 +214,8 @@ impl Locations {
                     created.push(link);
                 }
             }
-            key.set_string("DisplayName", "Rustify")?;
-            key.set_string("Publisher", "Rustify")?;
+            key.set_string("DisplayName", "Stopify")?;
+            key.set_string("Publisher", "Stopify")?;
             key.set_string("DisplayVersion", CURRENT_VERSION)?;
             key.set_string("InstallLocation", dir.to_string_lossy())?;
             key.set_string("DisplayIcon", format!("\"{}\",0", exe.display()))?;
@@ -240,8 +245,13 @@ impl Locations {
             if fresh {
                 let _ = fs::remove_dir(dir);
             }
-        } else if saved {
-            let _ = fs::remove_file(backup);
+        } else {
+            if saved {
+                let _ = fs::remove_file(backup);
+            }
+            for link in std::iter::once(&self.menu).chain(self.desktop.iter()) {
+                let _ = shortcut(&link.with_file_name(OLD_LINK), &exe, false);
+            }
         }
         result
     }
@@ -266,13 +276,15 @@ pub fn install(dir: &Path, desktop: bool) -> std::result::Result<(), String> {
         Locations::user(desktop)?.install(&source, &dir)?;
         crate::instance::close_running(None).map_err(|error| {
             tf(
-                "Rustify is installed. Close the open app and start Rustify again. {error}",
+                "Stopify is installed. Close the open app and start Stopify again. {error}",
                 &[("error", &error.to_string())],
             )
         })?;
         if old_link {
             if let (Ok(_apt), Ok(folder)) = (apartment(), folder(&FOLDERID_Desktop)) {
-                let _ = shortcut(&folder.join("Rustify.lnk"), &dir.join("Rustify.exe"), false);
+                for link in [LINK, OLD_LINK] {
+                    let _ = shortcut(&folder.join(link), &dir.join("Rustify.exe"), false);
+                }
             }
         }
         Ok(())
@@ -331,6 +343,7 @@ fn remove_installed() -> Result<()> {
     }
     for path in std::iter::once(&locations.menu).chain(locations.desktop.iter()) {
         let _ = shortcut(path, &exe, false);
+        let _ = shortcut(&path.with_file_name(OLD_LINK), &exe, false);
     }
     Ok(())
 }
@@ -382,6 +395,15 @@ mod tests {
             assert_eq!(fs::read(&exe)?, payload);
             assert!(desktop.is_file());
             let _apt = apartment()?;
+            // A shortcut with the old name goes, unless it is for something else.
+            let old = tmp.join(OLD_LINK);
+            shortcut(&old, &setup, true)?;
+            locations.install(&setup, &dir)?;
+            assert!(old.exists());
+            fs::remove_file(&old)?;
+            shortcut(&old, &exe, true)?;
+            locations.install(&setup, &dir)?;
+            assert!(!old.exists() && desktop.is_file());
             shortcut(&desktop, &setup, false)?;
             assert!(desktop.exists());
             shortcut(&desktop, &exe, false)?;
