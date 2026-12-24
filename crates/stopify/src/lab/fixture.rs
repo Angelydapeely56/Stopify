@@ -135,7 +135,7 @@ fn home(facet: &str) -> HomeData {
     let chips = [("", "All"), ("music", "Music"), ("podcasts", "Podcasts"), ("audiobooks", "Audiobooks")]
         .map(|(id, label)| HomeChip { id: id.into(), label: label.into() })
         .to_vec();
-    let section = |title: &str, cards: Vec<Card>| HomeSection { title: title.into(), subtitle: String::new(), cards };
+    let section = |title: &str, cards: Vec<Card>| HomeSection { uri: String::new(), title: title.into(), subtitle: String::new(), cards };
     let shows = vec![show_card("pod_city", "Город говорит", "Студия на Лесной"), show_card("pod_slow", "Медленно", "Анна Рейн"), show_card("book", "The Lighthouse Inventory", "Read by Tom Ashe")];
     let sections = match facet {
         "podcasts" => vec![section("Your shows", shows)],

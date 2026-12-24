@@ -104,18 +104,13 @@ impl Desk {
         self.jobs.readings(uri.to_owned(), l.lines.iter().map(|l| l.words.clone()).collect());
         None
     }
-    /// Who wrote the lyrics down, and how they can be read.
+    /// How the lyrics can be read, where there is a choice.
     fn verse_foot(&mut self, ui: &mut Ui, a: Rect, l: &lyrics::Lyrics, flat: bool) {
-        let provider = l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"));
         let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
         let chips = [(furigana, tr("Furigana"), &mut self.extra.no_furigana, false), (latin, tr("Romanization"), &mut self.extra.lyric_latin, true)];
         let chips: Vec<_> = chips.into_iter().filter(|c| c.0).map(|c| (c.1, ui.ctx.measure(c.1, 12., Weight::Semibold).x + 20., c.2, c.3)).collect();
         let taken = chips.iter().map(|c| c.1 + 6.).sum::<f32>();
-        let (size, color) = if flat { (13., Color::white(0.7)) } else { (12., MUTED) };
-        let wide = (ui.ctx.measure(provider, size, Weight::Medium).x + 2.).min((a.width() - taken - 12.).max(0.));
-        let mut x = if flat { 6. } else { (a.width() - wide - taken) * 0.5 };
-        text(ui, sub(a, x, 0., wide, a.height()), provider, size, Weight::Medium, color);
-        x = if flat { a.width() - taken } else { x + wide };
+        let mut x = if flat { a.width() - taken } else { (a.width() - taken) * 0.5 };
         let mut pressed = false;
         for (label, w, flag, on) in chips {
             if chip(ui, label, sub(a, x + 6., a.height() * 0.5 - 12., w, 24.), label, *flag == on) {
@@ -179,7 +174,9 @@ impl Desk {
         } else {
             TextAlign::Left
         });
-        let b = rect(a.center().x - width * 0.5, a.top(), width, a.height() - 34.);
+        let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
+        let foot = if furigana || latin { 34. } else { 0. };
+        let b = rect(a.center().x - width * 0.5, a.top(), width, a.height() - foot);
         let done = ui.in_rect(("verse", &song.uri, big), b, |ui| {
             let now = clock(ui, pos, playing).saturating_add_signed(self.extra.offset as i64);
             let source = (Arc::as_ptr(page.as_ref().unwrap()) as usize, found.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize));
@@ -201,9 +198,10 @@ impl Desk {
                 return false;
             }
             let active = if synced { laid.partition_point(|r| r.0.from <= now).checked_sub(1) } else { None };
+            // The first line stands at the top until the song has got far enough to scroll.
             // Dots take no room before and after their time.
             let height = |n: usize| if laid[n].0.line.is_some() || active == Some(n) { laid[n].1 } else { 0. };
-            let (lead, tail) = if synced { ((b.height() - size - pad).max(0.) * 0.5, (b.height() - laid.last().unwrap().1).max(0.) * 0.5) } else { (0., 0.) };
+            let (lead, tail) = if synced { (size * 0.25, (b.height() - laid.last().unwrap().1).max(0.) * 0.5) } else { (0., 0.) };
             let manual = ui.make_id("manual");
             if ui.ctx.input.scroll.y != 0. && ui.ctx.input.pointer.is_some_and(|p| b.contains(p)) {
                 ui.ctx.set(manual, ui.ctx.time + 3.)
@@ -332,7 +330,9 @@ impl Desk {
             center(ui, a, tr("Instrumental"), 22., Weight::Bold, MUTED);
             return;
         }
-        self.verse_foot(ui, rect(b.left(), b.bottom() + 6., width, 26.), l, flat)
+        if foot > 0. {
+            self.verse_foot(ui, rect(b.left(), b.bottom() + 6., width, 26.), l, flat)
+        }
     }
 }
 

@@ -12,6 +12,7 @@ mod display;
 mod dj;
 mod equalizer;
 mod extensions;
+mod home;
 mod hotkeys;
 mod i18n;
 mod instance;
@@ -39,6 +40,7 @@ mod proxy;
 mod session;
 #[cfg(windows)]
 mod setup;
+mod settings;
 mod shell;
 mod sidebar;
 mod skin;
@@ -58,7 +60,6 @@ use rust_glass::{context::HostCommand, input::Key, prelude::*};
 use stopify_core::{
     actions, canvas,
     catalog::*,
-    discord,
     downloads::{canonical_uri, OfflineManifest, OfflinePlaylist},
     local_files, login, lyrics,
     podcast::{self, ShowPage},
@@ -233,9 +234,6 @@ impl Stopify {
             d.save();
             d.extensions.close();
             d.player.stop();
-            if let Some(r) = &d.presence {
-                r.clear()
-            }
             d.media = None;
             d.hotkeys = None;
         }
@@ -510,7 +508,6 @@ impl App for Stopify {
                 d.audio = a;
             }
             d.sleep_poll(None);
-            d.sync_discord();
             d.sync_tray();
             d.extensions_step(None);
         }
@@ -553,6 +550,7 @@ impl App for Stopify {
     }
     fn closed(&mut self) {
         if let Some(d) = &self.desk {
+            d.history_log.close();
             d.connect.close()
         }
     }
@@ -575,6 +573,7 @@ impl App for Stopify {
         ] {
             ctx.text.add_font(font.to_vec());
         }
+        ctx.text.set_locale(i18n::current().code());
         ctx.text.sans = "Spotify Mix UI".into();
         ctx.text.title = "Spotify Mix UI Title".into();
         self.apply_skin(ctx);
@@ -890,6 +889,7 @@ struct Desk {
     dj: dj::PanelState,
     dj_access: Option<bool>,
     connect: connect::Receiver,
+    history_log: connect::History,
     media: Option<media::Media>,
     extensions: extensions::Extensions,
     hotkeys: Option<hotkeys::Hotkeys>,
@@ -902,7 +902,6 @@ struct Desk {
     extra: Extras,
     downloads: OfflineManifest,
     download: Option<offline::ActiveDownload>,
-    presence: Option<discord::DiscordPresence>,
     route: Route,
     pages: Pages,
     loading: HashMap<Route, u64>,

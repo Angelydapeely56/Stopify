@@ -586,11 +586,6 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
             false
         });
     };
-    let source=if snapshot.lyrics.local{tr("Local lyrics")}else{
-        l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"))
-    };
-    let src=rect(a.right()-160.,a.top()+5.,150.,21.);
-    center(ui,src,source,10.,Weight::Medium,MUTED);
     let active=crate::playback::active_line(l,snapshot.position_ms);
     let synced=l.sync_type!="UNSYNCED";
     let lines=&l.lines[..l.lines.len().min(2048)];
@@ -609,7 +604,8 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
             ui.ctx.set(manual,ui.ctx.time+3.);
         }
         let resume=ui.ctx.get::<f64>(manual);
-        let lead=if synced{(b.height()-heights[0]).max(0.)*0.5}else{0.};
+        // The first line stands at the top until the song has got far enough to scroll.
+        let lead=0.;
         let tail=if synced{(b.height()-heights.last().copied().unwrap_or(0.)).max(0.)*0.5}else{0.};
         let n=active.filter(|&n|n<lines.len()).unwrap_or(0);
         let last=ui.ctx.try_get::<usize>(id.with("last"));

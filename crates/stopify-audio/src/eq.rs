@@ -154,6 +154,8 @@ pub struct EqShared {
     settings: Mutex<(EqConfig, f32)>,
     rate: AtomicU32,
     version: AtomicU64,
+    /// Level all songs are brought to in LUFS, as bits. NaN leaves them alone.
+    level: AtomicU32,
     pub(crate) tap: Tap,
 }
 impl Default for EqShared {
@@ -167,6 +169,7 @@ impl EqShared {
             settings: Mutex::new((EqConfig::default(), 0.)),
             rate: AtomicU32::new(48000),
             version: AtomicU64::new(1),
+            level: AtomicU32::new(f32::NAN.to_bits()),
             tap: Tap::default(),
         }
     }
@@ -181,6 +184,13 @@ impl EqShared {
     }
     pub fn preamp_db(&self) -> f32 {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+    /// Brings every song to this loudness in LUFS. `None` plays them as they are.
+    pub fn set_level(&self, lufs: Option<f32>) {
+        self.level.store(lufs.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+    }
+    pub fn level(&self) -> Option<f32> {
+        Some(f32::from_bits(self.level.load(Ordering::Relaxed))).filter(|l| l.is_finite())
     }
     pub fn sample_rate(&self) -> u32 {
         self.rate.load(Ordering::Relaxed)
@@ -313,19 +323,19 @@ struct EffectChannel {
     hold_v: f32,
 }
 
-/// Converts a linear UI slider value (`0.0..=1.0`) to a quieter perceptual amplitude gain.
-/// Gives smooth, quiet control across the whole slider:
-/// 100% -> 0.70 (-3.1 dB), 50% -> 0.124 (-18.1 dB), 30% -> 0.034 (-29.3 dB), 10% -> 0.002 (-53 dB).
+/// Quiet end of the volume slider.
+const VOLUME_RANGE_DB: f32 = 50.;
+
+/// Turns the place of the volume slider into a gain. Ears hear ratios, so every step of the slider
+/// changes the level by the same number of decibels: 100% is 0 dB, 75% -12.5 dB, 50% -25 dB and
+/// 25% -37.5 dB. The last tenth runs out into silence.
 #[inline]
 pub fn perceptual_volume(volume: f32) -> f32 {
-    let v = volume.max(0.0);
-    if v <= 0.0001 {
-        0.0
-    } else if v <= 1.0 {
-        v.powf(2.5) * 0.70
-    } else {
-        v * 0.70
+    let v = volume.max(0.);
+    if v >= 1. {
+        return v;
     }
+    10f32.powf((v - 1.) * VOLUME_RANGE_DB / 20.) * (v * 10.).min(1.)
 }
 
 pub(crate) struct EqRuntime {
@@ -751,14 +761,15 @@ mod tests {
     }
 
     #[test]
-    fn perceptual_volume_is_quieter_and_monotonic() {
-        assert_eq!(perceptual_volume(0.0), 0.0);
-        assert!(perceptual_volume(0.1) < 0.005);
-        assert!(perceptual_volume(0.3) < 0.05);
-        assert!(perceptual_volume(0.5) < 0.15);
-        assert!((perceptual_volume(1.0) - 0.70).abs() < 1e-5);
-        assert!(perceptual_volume(0.2) < perceptual_volume(0.5));
-        assert!(perceptual_volume(0.5) < perceptual_volume(1.0));
+    fn every_step_of_the_volume_is_heard_alike() {
+        assert_eq!(perceptual_volume(0.), 0.);
+        assert_eq!(perceptual_volume(1.), 1.);
+        let db = |percent: i32| 20. * perceptual_volume(percent as f32 / 100.).log10();
+        for percent in (15..=100).step_by(5) {
+            assert!((db(percent) - db(percent - 5) - 2.5).abs() < 0.01, "{percent}%");
+        }
+        assert!((1..=100).all(|n| perceptual_volume(n as f32 / 100.) > perceptual_volume((n - 1) as f32 / 100.)));
+        assert!(perceptual_volume(0.05) < 0.0025);
     }
 
     #[test]

@@ -357,7 +357,11 @@ impl Desk {
         let lang_alpha = lang_ease.unwrap_or(1.);
         let lang_slide = lang_ease.map_or(0., |e| 8. * (1. - e));
 
-        let h = s.bottom() - top - gap;
+        // Below everything, the player bar takes its room from the panels at the sides.
+        let wide = slide(ctx, "wide-bar", self.extra.wide_bar);
+        let whole = s.width() - 2. * gap;
+        let whole_h = if whole < 560. { 104. } else { 76. };
+        let h = s.bottom() - top - gap - (whole_h + gap) * wide * (1. - expand);
         let w = lerp(self.library_width(room), RAIL, fold);
         let shelf = rect(gap - (w + gap) * away, top, w, h);
         let inspector = rect(s.right() - (t.side + gap) * pane, top, t.side, h);
@@ -387,10 +391,10 @@ impl Desk {
                 ui.opacity = opacity;
             });
         }
-        let small = page.width() < 560.;
+        let bar_w = lerp(page.width().min(PLAYER), whole, wide);
+        let small = bar_w < 560.;
         let bar_h = if small { 104. } else { 76. };
-        let bar_w = page.width().min(PLAYER);
-        let bar = rect(page.center().x - bar_w * 0.5, s.bottom() - gap - bar_h, bar_w, bar_h);
+        let bar = rect(lerp(page.center().x - page.width().min(PLAYER) * 0.5, gap, wide), s.bottom() - gap - bar_h, bar_w, bar_h);
         let list_find = self.v.playlist_find_open && self.on_playlist() && expand < 0.5;
         let list_find_w = page.width().min(440.);
         let list_find_rect = rect(page.center().x - list_find_w * 0.5, field.bottom() + 8., list_find_w, 44.);

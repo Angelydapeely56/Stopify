@@ -151,17 +151,7 @@ fn day(stamp: &str, year: bool) -> String {
         return String::new();
     }
     if i18n::current() != Language::English {
-        return if matches!(i18n::current(), Language::Spanish | Language::French) {
-            if year {
-                format!("{d:02}/{m:02}/{y}")
-            } else {
-                format!("{d:02}/{m:02}")
-            }
-        } else if year {
-            format!("{d:02}.{m:02}.{y}")
-        } else {
-            format!("{d:02}.{m:02}")
-        };
+        return i18n::numeric_date(y.parse().ok().filter(|_| year), m as u32, d as u32);
     }
     let month = MONTHS[m - 1];
     if year { format!("{month} {d}, {y}") } else { format!("{month} {d}") }
@@ -1037,6 +1027,11 @@ impl Desk {
             state(ui, Icon::Music, tr("Nothing in this category yet"), tr("Choose another one above"), None);
             return;
         }
+        if self.extra.home_sections(h).is_empty() {
+            self.v.home_prev = None;
+            state(ui, Icon::Music, tr("You turned off every section"), tr("Settings bring them back"), None);
+            return;
+        }
         let w = ui.available_width();
         let top = ui.next_pos().y;
         let reduce = self.extra.reduce || ui.ctx.theme.reduce_motion;
@@ -1080,19 +1075,25 @@ impl Desk {
         }
     }
     fn home_body(&mut self, ui: &mut Ui, h: &HomeData) {
-        let Some(first) = h.sections.first() else {
-            return;
-        };
-        let cols = columns(ui);
-        let n = first.cards.len();
-        let n = if n > cols { n - n % cols } else { n };
-        let cells_h = if css::spotify() { 58. } else { ENTRY };
-        for (i, b) in cells(ui, n, cols, vec2(12., 8.), cells_h) {
-            let c = &first.cards[i];
-            self.entry(ui, i, b, c, self.audio.is_context_active(&c.uri))
-        }
-        for s in &h.sections[1..] {
-            self.shelf_strip(ui, &s.title, &s.cards);
+        let sections = self.extra.home_sections(h);
+        let mut first = 0;
+        for (n, (s, grid)) in sections.into_iter().enumerate() {
+            if !grid {
+                self.shelf_strip(ui, &s.title, &s.cards);
+                continue;
+            }
+            if n > 0 {
+                ui.space(20.);
+            }
+            let cols = columns(ui);
+            let n = s.cards.len();
+            let n = if n > cols { n - n % cols } else { n };
+            let cells_h = if css::spotify() { 58. } else { ENTRY };
+            for (i, b) in cells(ui, n, cols, vec2(12., 8.), cells_h) {
+                let c = &s.cards[i];
+                self.entry(ui, first + i, b, c, self.audio.is_context_active(&c.uri))
+            }
+            first += n;
         }
     }
     /// A Home facet's cards below the fixed line of buttons, moved and faded while switching.

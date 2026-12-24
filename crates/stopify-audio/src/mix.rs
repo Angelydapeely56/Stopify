@@ -184,6 +184,14 @@ impl Blend {
         })
     }
 
+    /// The next song starts on the very sample after the last one of this song.
+    pub fn gapless(song_ms: u64) -> Self {
+        Self { leave_ms: song_ms, length_ms: 0, speed: 1., ..Default::default() }
+    }
+    pub fn is_gapless(&self) -> bool {
+        self.length_ms == 0
+    }
+
     /// Makes it fit two songs of these lengths. `None` when there is not enough left to blend.
     pub(crate) fn fit(mut self, song_ms: u64, next_ms: u64) -> Option<Self> {
         self.length_ms = self.length_ms.min(song_ms.saturating_sub(self.leave_ms)).min(next_ms);

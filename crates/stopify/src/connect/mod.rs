@@ -3,6 +3,7 @@ mod ab_repeat;
 pub(crate) use ab_repeat::{AbKey, RemoteAbRepeat};
 mod commands;
 mod event_sender;
+pub use event_sender::History;
 mod state;
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -524,7 +525,6 @@ struct Client {
     id: String,
     session: AuthSession,
     http: reqwest::Client,
-    sender: event_sender::Sender,
 }
 
 struct Link {
@@ -565,7 +565,6 @@ impl Link {
                 connection: connection.into(),
                 id: id.into(),
                 session: session.clone(),
-                sender: event_sender::Sender::new(session, http.clone(), id),
                 http,
             },
         })
@@ -935,7 +934,6 @@ impl Receiver {
                 }
                 let mut delay = 1;
                 let mut publisher = state::Publisher::new(&id, player.snapshot());
-                let mut tracker = event_sender::PlayTracker::new();
                 while *flag.borrow() {
                     tx.send_modify(|s| {
                         s.enabled = true;
@@ -955,13 +953,10 @@ impl Receiver {
                             let result = tokio::select! {
                                 biased;
                                 _ = flag.changed() => None,
-                                r = link.listen(&jobs, &player, &tx, &mut publisher, &mut tracker, &mut cmd_rx) => Some(r),
+                                r = link.listen(&jobs, &player, &tx, &mut publisher, &mut cmd_rx) => Some(r),
                             };
                             let Some(result) = result else {
                                 diagnostic("Disabled", 0);
-                                if let Some(report) = tracker.finish(Instant::now(), timestamp()) {
-                                    let _ = timeout(Duration::from_secs(2), link.client.sender.send(report)).await;
-                                }
                                 let _ = timeout(Duration::from_secs(3), link.close()).await;
                                 break;
                             };
@@ -1154,7 +1149,6 @@ impl Link {
         player: &Player,
         view: &watch::Sender<ConnectState>,
         state: &mut state::Publisher,
-        tracker: &mut event_sender::PlayTracker,
         commands_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>,
     ) -> Result<()> {
         let id = self.client.id.clone();
@@ -1207,9 +1201,6 @@ impl Link {
                         return Err("Dealer heartbeat timed out");
                     }
                     let snapshot = player.snapshot();
-                    if let Some(report) = tracker.observe(&snapshot, Instant::now(), timestamp()) {
-                        self.client.sender.report(report);
-                    }
                     if state.update(snapshot) {
                         if state.request.put_state_reason.enum_value_or_default() == PutStateReason::BECAME_INACTIVE {
                             self.client.request(reqwest::Method::PUT, &format!("devices/{}/inactive?notify=false",id), vec![]).await?;
@@ -1682,10 +1673,9 @@ mod tests {
             Ok(())
         };
         let mut state = state::Publisher::new(&id, player.snapshot());
-        let mut tracker = event_sender::PlayTracker::new();
         let receiver = async {
             tokio::select! {
-                r = target.listen(&jobs,&player,&tx,&mut state,&mut tracker,&mut cmd_rx) => return r,
+                r = target.listen(&jobs,&player,&tx,&mut state,&mut cmd_rx) => return r,
                 _ = disconnect => {}
             }
             target.close().await?;
@@ -1693,7 +1683,7 @@ mod tests {
             tx.send_modify(|s| s.status = "Connecting…".into());
             let _ = reopened.send(());
             target
-                .listen(&jobs, &player, &tx, &mut state, &mut tracker, &mut cmd_rx)
+                .listen(&jobs, &player, &tx, &mut state, &mut cmd_rx)
                 .await
         };
         let outcome = tokio::select! {
