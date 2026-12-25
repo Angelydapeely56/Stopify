@@ -3,8 +3,10 @@
 //! read immutable snapshots.
 
 mod ab_repeat;
+mod listening;
 mod loader;
 mod preview;
+pub use listening::{SessionInfo, ShuffleMode};
 pub use ab_repeat::{AbRepeat, AbRepeatAction, MIN_AB_GAP_MS};
 
 use loader::{Load, Loaded, Loader};
@@ -108,7 +110,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RepeatMode {
     Off,
     Context,
@@ -173,6 +175,15 @@ pub struct PlayerState {
     pub audio_backend: &'static str,
     pub dj_level: f32,
     pub upcoming: Arc<Vec<UpcomingItem>>,
+    pub sessions: Arc<Vec<SessionInfo>>,
+    pub can_undo: bool,
+    pub queued_count: usize,
+    pub queued_duration_ms: u64,
+    pub output_lost_serial: u64,
+    pub skip_serial: u64,
+    pub skipped_generation: u64,
+    /// False for manual queue entries, play once, and autoplay.
+    pub from_context: bool,
 }
 
 impl Default for PlayerState {
@@ -209,6 +220,14 @@ impl Default for PlayerState {
             audio_backend: "",
             dj_level: 0.,
             upcoming: Arc::new(Vec::new()),
+            sessions: Arc::new(Vec::new()),
+            can_undo: false,
+            queued_count: 0,
+            queued_duration_ms: 0,
+            output_lost_serial: 0,
+            skip_serial: 0,
+            skipped_generation: 0,
+            from_context: false,
         }
     }
 }
@@ -236,6 +255,22 @@ pub enum PlayerCommand {
         start: usize,
     },
     PlayTrack(Track),
+    PlayOnce(Track),
+    SetShuffleMode(ShuffleMode),
+    SetSmartCrossfade(bool),
+    SetPauseOnDisconnect(bool),
+    /// Temporary multiplier, independent of the user's saved volume.
+    SetSleepGain(f32),
+    /// Track URI to expiration in Unix seconds.
+    SetSnoozes(HashMap<String, u64>),
+    /// Most recent first.
+    SetRecentTracks(Vec<String>),
+    /// Index from UpcomingSource::UserQueue, including hidden entries.
+    RemoveQueued(usize),
+    Undo,
+    ResumeSession(usize),
+    SetSessionFile(Option<std::path::PathBuf>),
+    ClearSessions,
     Prefetch(String),
     TogglePause,
     SetPaused(bool),
@@ -281,6 +316,8 @@ pub enum PlayerCommand {
     HoldMixPreview,
     SetBlockedArtists(Vec<String>),
     SetOutput(Option<String>),
+    /// The system default changed while the user was following it.
+    DefaultOutputChanged(Option<String>),
     ClearQueue,
     PlayNext(Track),
     AddToQueue(Track),
@@ -446,6 +483,7 @@ impl Player {
 
 /// Pure queue/context state machine, independent of audio I/O.
 pub struct QueueModel {
+    listening: listening::Listening,
     pub context_tracks: Vec<Track>,
     pub context_label: String,
     pub context_uri: String,
@@ -473,6 +511,7 @@ pub struct QueueModel {
 impl Default for QueueModel {
     fn default() -> Self {
         Self {
+            listening: Default::default(),
             context_tracks: Vec::new(),
             context_label: String::new(),
             context_uri: String::new(),
@@ -536,7 +575,7 @@ impl QueueModel {
     }
 
     fn is_blocked(&self, track: &Track) -> bool {
-        track
+        self.listening.is_snoozed(&track.uri) || track
             .artists
             .iter()
             .any(|a| !a.uri.is_empty() && self.blocked_artists.contains(&a.uri))
@@ -561,6 +600,7 @@ impl QueueModel {
             self.repeat = repeat;
             self.auto_advance = advance;
         }
+        self.listening.begin_context(&uri, &mut self.shuffle);
         self.revision = self.revision.wrapping_add(1);
         self.context_tracks = tracks;
         self.context_label = label;
@@ -611,8 +651,7 @@ impl QueueModel {
 
     fn reset_shuffle(&mut self, first: usize) {
         if self.shuffle && !self.context_tracks.is_empty() {
-            self.shuffle_order =
-                shuffle_with_seed(self.context_tracks.len(), first, time_seed(first));
+            self.shuffle_order = self.listening.order(&self.context_tracks, first);
             self.shuffle_pos = 0;
         } else {
             self.shuffle_order.clear();
@@ -631,6 +670,7 @@ impl QueueModel {
     }
 
     pub fn set_shuffle(&mut self, on: bool) {
+        self.listening.remember_shuffle(&self.context_uri, on);
         if self.shuffle == on {
             return;
         }
@@ -658,8 +698,7 @@ impl QueueModel {
         }
         if self.shuffle {
             if self.shuffle_order.len() != len {
-                self.shuffle_order = shuffle_with_seed(len, self.context_index.min(len - 1), time_seed(1));
-                self.shuffle_pos = 0;
+                self.reset_shuffle(self.context_index.min(len - 1));
             }
             let mut n = self.shuffle_pos + 1;
             while n < self.shuffle_order.len() {
@@ -672,8 +711,7 @@ impl QueueModel {
             }
             if self.repeat == RepeatMode::Context {
                 let start = (time_seed(2) as usize) % len;
-                self.shuffle_order = shuffle_with_seed(len, start, time_seed(start));
-                self.shuffle_pos = 0;
+                self.reset_shuffle(start);
                 return Some(start);
             }
             None
@@ -694,6 +732,7 @@ impl QueueModel {
         while let Some(track) = self.up_next.first().cloned() {
             self.up_next.remove(0);
             if track.is_playable() && !self.is_blocked(&track) {
+                self.listening.manual = true;
                 return Some(track);
             }
         }
@@ -709,6 +748,7 @@ impl QueueModel {
                     && !(self.skip_dj_speech && track.narration.is_some())
                 {
                     self.autoplay_current = None;
+                    self.listening.manual = false;
                     return Some(track.clone());
                 }
             }
@@ -719,6 +759,7 @@ impl QueueModel {
             if let Some(track) = self.autoplay_tracks.get(idx).cloned() {
                 if track.is_playable() && !self.is_blocked(&track) {
                     self.autoplay_current = Some(idx);
+                    self.listening.manual = false;
                     return Some(track);
                 }
             }
@@ -778,7 +819,7 @@ impl QueueModel {
         let speech = [current, next].iter().any(|t| t.uri.starts_with("spotify:episode:"));
         let room = if next.duration_ms == 0 { current.duration_ms } else { current.duration_ms.min(next.duration_ms) };
         let length = self.crossfade_ms.min(room / 3);
-        if length >= 500 && !speech {
+        if length >= 500 && !speech && !self.preserve_album_transition(current, next) {
             let leave_ms = current.duration_ms - length;
             return Some((next, Blend { leave_ms, length_ms: length, speed: 1., ..Default::default() }));
         }
@@ -796,6 +837,10 @@ impl QueueModel {
 
     /// Returns the previous track (caller handles >3s restart behavior itself).
     pub fn previous_track(&mut self) -> Option<Track> {
+        if let Some(track) = self.previous_played() {
+            return Some(track);
+        }
+        self.listening.manual = false;
         let len = self.context_tracks.len();
         if len == 0 {
             return None;
@@ -868,6 +913,7 @@ impl QueueModel {
     }
 
     pub fn play_context_index(&mut self, idx: usize) -> Option<Track> {
+        self.listening.manual = false;
         let track = self.context_tracks.get(idx)?.clone();
         self.context_index = idx;
         self.autoplay_current = None;
@@ -1077,6 +1123,7 @@ impl QueueModel {
             UpcomingSource::UserQueue(i) => {
                 if i < self.up_next.len() {
                     let track = self.up_next.remove(i);
+                    self.listening.manual = true;
                     Some(track)
                 } else {
                     None
@@ -1089,6 +1136,7 @@ impl QueueModel {
                 }
                 self.autoplay_current = Some(idx);
                 self.autoplay_next = idx + 1;
+                self.listening.manual = false;
                 self.autoplay_tracks.get(idx).cloned()
             }
         }
@@ -1121,6 +1169,10 @@ enum ComingStage {
 }
 
 struct Engine {
+    sessions: listening::Sessions,
+    pause_on_disconnect: bool,
+    reopening_output: bool,
+    sleep_gain: f32,
     output: Option<String>,
     shared: Arc<Mutex<Arc<PlayerState>>>,
     rx: Receiver<PlayerCommand>,
@@ -1164,6 +1216,10 @@ impl Engine {
         };
         Self {
             output: None,
+            sessions: Default::default(),
+            pause_on_disconnect: false,
+            reopening_output: false,
+            sleep_gain: 1.,
             shared,
             rx,
             loader,
@@ -1191,7 +1247,7 @@ impl Engine {
     }
 
     fn can_autoplay(&self) -> bool {
-        self.queue.before_dj.is_none() && self.queue.auto_advance && self.queue.repeat == RepeatMode::Off
+        self.sessions.once.is_none() && self.queue.before_dj.is_none() && self.queue.auto_advance && self.queue.repeat == RepeatMode::Off
     }
 
     /// Playback context used for autoplay resolution: the real context URI,
@@ -1433,6 +1489,10 @@ impl Engine {
         self.state.repeat = self.queue.repeat;
         self.state.auto_advance = self.queue.auto_advance;
         self.state.upcoming = Arc::new(self.queue.upcoming(64));
+        self.state.queued_count = self.queue.up_next.len();
+        self.state.queued_duration_ms = self.queue.up_next.iter().fold(0u64, |ms, track| ms.saturating_add(track.duration_ms));
+        self.state.can_undo = self.sessions.can_undo();
+        self.state.sessions = self.sessions.info();
         self.refresh_duration();
     }
 
@@ -1456,7 +1516,7 @@ impl Engine {
     /// How long the player bar shows for a song: cut at the point where a mix takes over, so
     /// the outgoing song's scale ends when the incoming one starts, while its tail blends under.
     fn display_duration(&self, track: &Track, full: u64) -> u64 {
-        if full == 0 || self.state.ab_repeat != AbRepeat::Off
+        if full == 0 || self.sessions.once.is_some() || self.state.ab_repeat != AbRepeat::Off
             || !self.queue.current_track().is_some_and(|c| c.uri == track.uri) {
             return full;
         }
@@ -1571,7 +1631,7 @@ impl Engine {
             return;
         }
         let wanted = self.state.now_playing.as_ref()
-            .filter(|_| self.state.ab_repeat == AbRepeat::Off)
+            .filter(|_| self.state.ab_repeat == AbRepeat::Off && self.sessions.once.is_none())
             .and_then(|current| self.queue.next_transition(current))
             // At `leave_ms` itself the output is just about to begin. A gapless song waits for the
             // last sample, which may come later than the catalog says.
@@ -1667,6 +1727,7 @@ impl Engine {
                 .filter(|a| mixing && self.queue.blends.contains_key(&(a.uri.clone(), track.uri.clone())))
                 .map(|a| (a.uri.clone(), blend));
             self.queue.advance_to(&track.uri);
+            self.state.from_context = self.queue.started(&track, false);
             self.auto_skips = 0;
             self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
             self.state.finished_serial = self.state.finished_serial.wrapping_add(1);
@@ -1866,7 +1927,7 @@ impl Engine {
     fn play_stream(&mut self, track: Track, format: u32, audio: StreamDecoder) {
         let sample_rate = audio.sample_rate();
         let output = AudioOutput::play_decoder(
-            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume, &stream_title(&track),
+            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume * self.sleep_gain, &stream_title(&track),
         );
         self.start_output(output, track.duration_ms, format, sample_rate);
     }
@@ -1875,6 +1936,10 @@ impl Engine {
         let player = match output {
             Ok(p) => p,
             Err(e) => {
+                if self.pause_on_disconnect && e.contains("audio output device unavailable") {
+                    self.park_output(self.pending_seek.unwrap_or(self.state.position_ms));
+                    return;
+                }
                 self.fail(format!("Audio output error: {e}"));
                 return;
             }
@@ -1916,6 +1981,9 @@ impl Engine {
             let _ = player.seek_ms(target);
             self.state.position_ms = target;
         }
+        if let Some(track) = &self.state.now_playing {
+            self.state.from_context = self.queue.started(track, self.sessions.once.is_some());
+        }
         self.publish();
         self.player = Some(player);
         self.run_active(duration_ms);
@@ -1923,12 +1991,17 @@ impl Engine {
     }
 
     fn begin_track(&mut self, track: Track) -> Track {
-        self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
+        let reopening = std::mem::take(&mut self.reopening_output)
+            && self.state.now_playing.as_ref().is_some_and(|t| t.uri == track.uri);
+        if !reopening {
+            self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
+        }
         self.state.ab_repeat_available = false;
         self.state.ab_repeat.clear();
         self.dj_levels.clear();
         self.state.dj_level = 0.;
         self.state.now_playing = Some(track.clone());
+        self.state.from_context = self.sessions.once.is_none() && self.queue.from_context();
         self.state.audio_loading = true;
         self.state.playing = false;
         self.state.paused = false;
@@ -1952,65 +2025,12 @@ impl Engine {
         while let Ok(cmd) = self.rx.try_recv() {
             self.before_command(&cmd);
             match cmd {
-                PlayerCommand::PlayContext {
-                    label,
-                    uri,
-                    tracks,
-                    start,
-                } => {
-                    self.queue.set_context(label, uri, tracks, start);
-                    self.autoplay = None;
-                    self.autoplay_suppress = None;
-                    self.auto_skips = 0;
-                    self.pending_auto = false;
-                    self.sync_queue_state();
-                    if let Some(t) = self.queue.current_track() {
-                        self.pending = Some(t);
-                        self.pending_seek = None;
-                        interrupted = true;
-                    }
-                }
-                PlayerCommand::PlayTrack(t) => {
-                    self.queue.set_single(t.clone());
-                    self.autoplay = None;
-                    self.autoplay_suppress = None;
-                    self.auto_skips = 0;
-                    self.pending_auto = false;
-                    self.sync_queue_state();
-                    self.pending = Some(t);
-                    self.pending_seek = None;
-                    interrupted = true;
-                }
                 PlayerCommand::Next => {
-                    if let Some(t) = self.queue.next_track(false) {
-                        self.sync_queue_state();
-                        self.pending = Some(t);
-                        self.pending_seek = None;
-                        self.auto_skips = 0;
-                        self.pending_auto = false;
+                    if self.apply_meta_command(PlayerCommand::Next) {
+                        held = None;
                         interrupted = true;
                     } else {
                         self.empty_next();
-                    }
-                }
-                PlayerCommand::Previous => {
-                    if let Some(t) = self.queue.previous_track() {
-                        self.sync_queue_state();
-                        self.pending = Some(t);
-                        self.pending_seek = None;
-                        self.auto_skips = 0;
-                        self.pending_auto = false;
-                        interrupted = true;
-                    }
-                }
-                PlayerCommand::PlayUpcoming(i) => {
-                    if let Some(t) = self.queue.select_upcoming(i) {
-                        self.sync_queue_state();
-                        self.pending = Some(t);
-                        self.pending_seek = None;
-                        self.auto_skips = 0;
-                        self.pending_auto = false;
-                        interrupted = true;
                     }
                 }
                 // Pausing a track that has not started yet keeps it from
@@ -2022,10 +2042,6 @@ impl Engine {
                     self.pending_auto = false;
                     self.state.paused = false;
                     self.state.audio_loading = true;
-                }
-                cmd @ PlayerCommand::Transfer { .. } => {
-                    self.apply_meta_command(cmd);
-                    interrupted = true;
                 }
                 PlayerCommand::TogglePause | PlayerCommand::SetPaused(true) => {
                     held = self.pending.take().or_else(|| self.state.now_playing.clone());
@@ -2052,7 +2068,10 @@ impl Engine {
                     self.pending_seek = Some(ms);
                 }
                 other => {
-                    self.apply_meta_command(other);
+                    if self.apply_meta_command(other) {
+                        held = None;
+                        interrupted = true;
+                    }
                 }
             }
         }
@@ -2065,10 +2084,46 @@ impl Engine {
     /// Applies commands that don't need an active audio stream. Returns true if
     /// the command changed playback context / requested a new track.
     fn apply_meta_command(&mut self, cmd: PlayerCommand) -> bool {
-        if !matches!(&cmd, PlayerCommand::Transfer { .. }) {
+        if matches!(&cmd, PlayerCommand::PlayContext { .. } | PlayerCommand::PlayTrack(_)
+            | PlayerCommand::PlayOnce(_) | PlayerCommand::Transfer { .. } | PlayerCommand::Restore { .. }
+            | PlayerCommand::Next | PlayerCommand::Previous | PlayerCommand::PlayUpcoming(_)
+            | PlayerCommand::ResumeSession(_) | PlayerCommand::Stop) {
+            self.reopening_output = false;
+        }
+        if !matches!(&cmd, PlayerCommand::Transfer { .. } | PlayerCommand::SetSleepGain(_)) {
             self.transfer_sync = None;
         }
         match cmd {
+            PlayerCommand::PlayOnce(track) => return self.play_once(track),
+            PlayerCommand::Undo => return self.undo(),
+            PlayerCommand::ResumeSession(i) => return self.resume_session(i),
+            PlayerCommand::SetSessionFile(path) => self.set_session_file(path),
+            PlayerCommand::ClearSessions => self.clear_sessions(),
+            PlayerCommand::SetRecentTracks(uris) => self.queue.listening.set_recent(uris),
+            PlayerCommand::SetSnoozes(until) => {
+                self.queue.listening.snoozes = until;
+                self.sync_queue_state();
+                self.publish();
+            }
+            PlayerCommand::SetSmartCrossfade(on) => self.queue.listening.smart_crossfade = on,
+            PlayerCommand::SetPauseOnDisconnect(on) => {
+                stopify_audio::playback::protect_output(on);
+                self.pause_on_disconnect = on;
+            }
+            PlayerCommand::SetSleepGain(gain) => {
+                self.sleep_gain = gain.clamp(0., 1.);
+                if let Some(player) = &self.player {
+                    player.set_volume(self.state.volume * self.sleep_gain);
+                }
+            }
+            PlayerCommand::SetShuffleMode(mode) => {
+                if mode != self.queue.listening.mode {
+                    self.queue.listening.mode = mode;
+                    self.queue.reset_shuffle(self.queue.context_index);
+                    self.sync_queue_state();
+                    self.publish();
+                }
+            }
             PlayerCommand::PreviewMix { songs, blend } => self.cue_preview(songs, blend, true),
             PlayerCommand::EditMix { context_uri, songs, blend, audition } => {
                 self.edit_mix(context_uri, songs, blend, audition);
@@ -2111,11 +2166,13 @@ impl Engine {
             }
             PlayerCommand::ToggleShuffle => {
                 self.queue.toggle_shuffle();
+                self.sessions.save(&self.queue);
                 self.sync_queue_state();
                 self.publish();
             }
             PlayerCommand::SetShuffle(on) => {
                 self.queue.set_shuffle(on);
+                self.sessions.save(&self.queue);
                 self.sync_queue_state();
                 self.publish();
             }
@@ -2129,24 +2186,10 @@ impl Engine {
                 self.sync_queue_state();
                 self.publish();
             }
-            PlayerCommand::ClearQueue => {
-                self.queue.up_next.clear();
-                self.sync_queue_state();
-                self.publish();
-            }
-            PlayerCommand::SetOutput(id) => {
-                if self.output == id { return false; }
-                self.output = id;
-                if let Some(stream) = self.player.take() {
-                    self.pending_seek = Some(stream.position_ms());
-                    stream.fade_out(Duration::from_millis(120));
-                    if self.state.playing {
-                        self.pending = self.state.now_playing.clone();
-                        self.pending_auto = false;
-                    }
-                    return true;
-                }
-            }
+            PlayerCommand::ClearQueue => self.remove_queued(None),
+            PlayerCommand::RemoveQueued(i) => self.remove_queued(Some(i)),
+            PlayerCommand::SetOutput(id) => return self.change_output(id, false),
+            PlayerCommand::DefaultOutputChanged(id) => return self.change_output(id, true),
             PlayerCommand::SetMix { context_uri, mut blends } => {
                 // NaN equals nothing, so it would look like a change all the time.
                 blends.values_mut().filter(|b| b.speed.is_nan()).for_each(|b| b.speed = 1.);
@@ -2182,6 +2225,8 @@ impl Engine {
                 tracks,
                 start,
             } => {
+                if tracks.is_empty() { return false; }
+                self.leave_context();
                 self.queue.set_context(label, uri, tracks, start);
                 self.autoplay = None;
                 self.autoplay_suppress = None;
@@ -2193,6 +2238,7 @@ impl Engine {
                 return true;
             }
             PlayerCommand::PlayTrack(t) => {
+                self.leave_context();
                 self.queue.set_single(t.clone());
                 self.autoplay = None;
                 self.autoplay_suppress = None;
@@ -2204,6 +2250,9 @@ impl Engine {
                 return true;
             }
             PlayerCommand::Next => {
+                self.state.skip_serial = self.state.skip_serial.wrapping_add(1);
+                self.state.skipped_generation = self.state.playback_generation;
+                if self.finish_once() { return true; }
                 if let Some(t) = self.queue.next_track(false) {
                     self.sync_queue_state();
                     self.pending = Some(t);
@@ -2214,6 +2263,7 @@ impl Engine {
                 }
             }
             PlayerCommand::Previous => {
+                if self.finish_once() { return true; }
                 if let Some(t) = self.queue.previous_track() {
                     self.sync_queue_state();
                     self.pending = Some(t);
@@ -2225,6 +2275,7 @@ impl Engine {
             }
             PlayerCommand::PlayUpcoming(i) => {
                 if let Some(t) = self.queue.select_upcoming(i) {
+                    self.sessions.once = None;
                     self.sync_queue_state();
                     self.pending = Some(t);
                     self.pending_seek = None;
@@ -2291,6 +2342,7 @@ impl Engine {
                 position_ms,
                 volume,
             } => {
+                self.sessions.reset_return_points();
                 self.queue.set_context(label, uri, tracks, index);
                 self.queue.up_next.clear();
                 self.autoplay = None;
@@ -2300,6 +2352,7 @@ impl Engine {
                 self.state.volume = volume.clamp(0.0, 1.5);
                 self.state.position_ms = position_ms;
                 self.state.now_playing = self.queue.current_track();
+                self.state.from_context = true;
                 self.state.duration_ms = self.state.now_playing.as_ref().map_or(0, |t| {
                     let full = if t.duration_ms == 0 { self.player.as_ref().map_or(0, |p| p.total_ms()) } else { t.duration_ms };
                     self.display_duration(t, full)
@@ -2320,7 +2373,7 @@ impl Engine {
         // Level DJ narration before master volume, outside music EQ/effects.
         level_narration(&mut audio.samples);
         let output = AudioOutput::play_owned(audio.samples, audio.sample_rate, audio.channels,
-            self.output.as_deref(), Arc::new(EqShared::new()), self.state.volume, &stream_title(&track));
+            self.output.as_deref(), Arc::new(EqShared::new()), self.state.volume * self.sleep_gain, &stream_title(&track));
         self.start_output(output, track.duration_ms, format, audio.sample_rate);
     }
 
@@ -2371,7 +2424,7 @@ impl Engine {
                     PlayerCommand::SetVolume(v) => {
                         self.state.volume = v.clamp(0.0, 1.5);
                         if let Some(player) = self.player.as_ref() {
-                            player.set_volume(self.state.volume);
+                            player.set_volume(self.state.volume * self.sleep_gain);
                         }
                         self.publish();
                     }
@@ -2436,12 +2489,7 @@ impl Engine {
                         return;
                     }
                     PlayerCommand::Next => {
-                        if let Some(t) = self.queue.next_track(false) {
-                            self.sync_queue_state();
-                            self.pending = Some(t);
-                            self.pending_seek = None;
-                            self.auto_skips = 0;
-                            self.pending_auto = false;
+                        if self.apply_meta_command(PlayerCommand::Next) {
                             self.fade_player();
                             return;
                         } else if self.next_from_autoplay() {
@@ -2450,6 +2498,10 @@ impl Engine {
                     }
                     PlayerCommand::Previous => {
                         self.state.ab_repeat.clear();
+                        if self.finish_once() {
+                            self.fade_player();
+                            return;
+                        }
                         let pos = self
                             .player
                             .as_ref()
@@ -2563,8 +2615,15 @@ impl Engine {
                     self.pending_seek = Some(pos);
                     return;
                 }
+                if self.sessions.once.is_some() {
+                    self.state.finished_serial = self.state.finished_serial.wrapping_add(1);
+                    self.player = None;
+                    self.finish_once();
+                    return;
+                }
                 // Repeat-one restarts in place.
-                if self.queue.auto_advance && self.queue.repeat == RepeatMode::Track {
+                if self.queue.auto_advance && self.queue.repeat == RepeatMode::Track
+                    && !self.state.now_playing.as_ref().is_some_and(|t| self.queue.listening.is_snoozed(&t.uri)) {
                     let _ = player.seek_ms(0);
                     player.resume();
                     self.state.position_ms = 0;
@@ -2636,7 +2695,7 @@ impl Engine {
                 self.state.duration_ms = duration_ms;
                 changed = true;
             } else if pos < self.state.duration_ms && self.state.duration_ms == duration_ms
-                && !self.queue.blends.is_empty() && self.state.ab_repeat == AbRepeat::Off
+                && !self.queue.blends.is_empty() && self.state.ab_repeat == AbRepeat::Off && self.sessions.once.is_none()
             {
                 if let Some((_, b)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_blend(t)) {
                     if pos <= b.leave_ms && b.leave_ms < duration_ms {
@@ -2666,6 +2725,11 @@ impl Engine {
     /// Continues on the device that is there now after the output was unplugged
     /// or reconfigured, while refusing to loop on a device that keeps vanishing.
     fn reopen_output(&mut self, position_ms: u64) {
+        self.reopening_output = true;
+        if self.pause_on_disconnect {
+            self.park_output(position_ms);
+            return;
+        }
         const WINDOW: Duration = Duration::from_secs(15);
         self.player = None;
         self.pending_seek = Some(position_ms);
@@ -3192,6 +3256,47 @@ mod blends {
     }
 
     #[test]
+    fn routing_a_paused_player_does_not_resume_or_count_another_play() {
+        let (player, _) = play(0);
+        player.seek_ms(700);
+        player.send(PlayerCommand::SetPaused(true));
+        let paused = until(&player, "paused", |s| s.paused && s.position_ms >= 700);
+        player.send(PlayerCommand::SetOutput(Some("headphones".into())));
+        player.send(PlayerCommand::SetVolume(0.33));
+        let rerouted = until(&player, "processed output change", |s| s.volume == 0.33);
+        assert!(rerouted.paused && !rerouted.playing);
+        player.send(PlayerCommand::SetPaused(false));
+        let resumed = until(&player, "resumed after reroute", |s| s.playing);
+        assert_eq!(resumed.playback_generation, paused.playback_generation);
+        assert!(resumed.position_ms >= 700);
+    }
+
+    #[test]
+    fn play_once_returns_to_the_interrupted_song_and_preserves_the_queue() {
+        let (player, tracks) = play(0);
+        player.play_next(tracks[3].clone());
+        player.set_repeat(RepeatMode::Track);
+        player.seek_ms(900);
+        until(&player, "the original position", |s| s.position_ms >= 900);
+        player.send(PlayerCommand::PlayOnce(tracks[2].clone()));
+        let once = until(&player, "the one-off track", |s| title(s) == "c" && s.playing);
+        assert!(!once.from_context);
+        player.seek_ms(2900);
+        let back = until(&player, "the original song", |s| title(s) == "a" && s.playing);
+        assert!(back.position_ms >= 900 && back.from_context);
+        assert_eq!(back.upcoming[0].track.title, "d");
+        assert_eq!(back.repeat, RepeatMode::Track);
+        player.next();
+        let manual = until(&player, "the manually queued track", |s| title(s) == "d" && s.playing);
+        assert_eq!(manual.skipped_generation, back.playback_generation);
+        assert_eq!(manual.skip_serial, 1);
+        assert!(!manual.from_context);
+        player.previous();
+        let previous = until(&player, "actual previous", |s| title(s) == "a" && s.playing);
+        assert_eq!(previous.upcoming[0].track.title, "d");
+    }
+
+    #[test]
     fn preview_does_not_replace_the_queue_or_resume_a_paused_song() {
         let (player, tracks) = play(0);
         player.set_repeat(RepeatMode::Track);
@@ -3423,7 +3528,7 @@ mod blends {
         no_blend(&player, "d");
     }
 
-    fn engine() -> (Engine, Sender<PlayerCommand>) {
+    pub(super) fn engine() -> (Engine, Sender<PlayerCommand>) {
         let (tx, rx) = mpsc::channel();
         let dir = std::env::temp_dir().join(format!("stopify-engine-{}", std::process::id()));
         let cache = AudioCache::new(dir, 1 << 20);
