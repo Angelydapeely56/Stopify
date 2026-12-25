@@ -355,13 +355,16 @@ pub fn verified_badge(ui: &mut Ui, center: Vec2, size: f32) {
     p.icon(center, size, Icon::VerifiedBadge, Color::hex(0xc5f0c9));
 }
 
+pub const EXPLICIT_BADGE_ADVANCE: f32 = 17.;
+
 /// Draws the explicit-content badge at the start of `a` and returns the
 /// horizontal offset for the following text.
 pub fn explicit_badge(ui: &mut Ui, a: Rect) -> f32 {
-    let badge = rect(a.left(), a.center().y - 9., 19., 18.);
-    ui.painter().fill(badge, 5.5, Color::white(0.26));
-    center(ui, badge, "E", 12.5, Weight::Bold, WHITE);
-    24.
+    let badge = rect(a.left(), a.center().y - 6.5, 13., 13.);
+    ui.painter().fill(badge, 3., Color::white(0.16));
+    let l = ui.layout_text("E", &TextStyle::new(8.5).weight(Weight::Bold));
+    ui.painter().text(badge.center() - l.size * 0.5 + vec2(0., 0.3), &l, Color::white(0.78));
+    EXPLICIT_BADGE_ADVANCE
 }
 
 #[derive(Clone)]
@@ -636,6 +639,7 @@ pub fn surface(ui: &mut Ui, a: Rect, r: f32, t: f32) {
     p.stroke(a, r, 1., border)
 }
 /// The three states of Spotify's round download button.
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum DownloadButton {
     Idle,
@@ -678,68 +682,6 @@ pub fn download_ring(p: &mut Painter<'_>, center: Vec2, radius: f32, width: f32,
         let color = SPOTIFY_GREEN.fade(if canceling { 0.45 } else { 1. });
         p.arc(center, radius, width, start, sweep, color.lerp(Color::WHITE, 0.12), color);
     }
-}
-/// Draws Spotify's round download button in `a`. Returns whether it was pressed.
-pub fn download_button(ui: &mut Ui, key: impl Hash, a: Rect, state: DownloadButton) -> bool {
-    let (label, tip) = state.labels();
-    let id = ui.make_id(key);
-    let r = ui.interact(id, a, Sense::Click);
-    if r.hovered {
-        ui.ctx.cursor = rust_glass::context::Cursor::Pointer
-    }
-    ui.ctx.focusable(id);
-    if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Button, a) {
-        n.label(&label);
-    }
-    let h = ui.ctx.animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
-    let d = press(ui, &r);
-    ui.focus_ring(id, a, 12.);
-    if r.hovered {
-        tooltip(ui.ctx, r.id, r.rect, &tip);
-    }
-    let progress = match state {
-        DownloadButton::Active { done, total, .. } if total > 0 => {
-            ui.ctx
-                .animate(id.with("progress"), (done as f32 / total as f32).clamp(0., 1.), Tuning::SMOOTH)
-                .clamp(0., 1.)
-        }
-        _ => 0.,
-    };
-    if matches!(state, DownloadButton::Active { .. }) {
-        ui.ctx.request_repaint_after(Duration::from_millis(33));
-    }
-    let side = a.width().min(a.height());
-    let scale = 1. + 0.04 * h - 0.08 * d;
-    let mid = a.center();
-    let spin = ui.ctx.time as f32 * 2.4;
-    let ink = text_color();
-    let mut p = ui.painter();
-    match state {
-        DownloadButton::Idle => {
-            p.icon(mid, side * 0.62 * scale, Icon::DownloadCircle, muted_color().lerp(ink, h));
-        }
-        DownloadButton::Active { total, canceling, .. } => {
-            download_ring(&mut p, mid, side * 0.275 * scale, side * 0.052, progress, total, spin, canceling);
-            let square = side * 0.14 * scale;
-            p.fill(Rect::from_center_size(mid, Vec2::splat(square)), 1.5, ink.fade(if canceling { 0.65 } else { 1. }));
-        }
-        DownloadButton::Done => {
-            let radius = side * 0.30 * scale;
-            p.fill(
-                Rect::from_center_size(mid, Vec2::splat(radius * 2.)),
-                Corner::Capsule,
-                SPOTIFY_GREEN.lerp(Color::WHITE, 0.12 * h),
-            );
-            let (cx, cy) = (mid.x, mid.y);
-            let top = cy - radius * 0.42;
-            let bottom = cy + radius * 0.40;
-            let (dx, dy, width) = (radius * 0.34, radius * 0.34, side * 0.058);
-            p.line(vec2(cx, top), vec2(cx, bottom), width, ink);
-            p.line(vec2(cx - dx, bottom - dy), vec2(cx, bottom), width, ink);
-            p.line(vec2(cx + dx, bottom - dy), vec2(cx, bottom), width, ink);
-        }
-    }
-    r.clicked()
 }
 pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, label);
@@ -1097,9 +1039,15 @@ pub fn sized_spinner(ui: &mut Ui, mid: Vec2, alpha: f32, radius: f32) {
 }
 /// Luma that all but the brightest twentieth of an RGBA picture stays below.
 fn brightest(rgba: &[u8]) -> f32 {
+    if rgba.len() <= 4 {
+        return 0.;
+    }
     let mut luma: Vec<f32> = rgba.chunks_exact(4).map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).collect();
-    luma.sort_by(f32::total_cmp);
-    luma.get(luma.len() * 19 / 20).copied().unwrap_or(0.)
+    if luma.is_empty() {
+        return 0.;
+    }
+    let pick = (luma.len() * 19 / 20).min(luma.len() - 1);
+    *luma.select_nth_unstable_by(pick, f32::total_cmp).1
 }
 struct ImageEntry {
     id: ImageId,
@@ -1115,8 +1063,8 @@ struct ImageEntry {
 }
 // Base RGBA surfaces, before GPU mipmaps, which add a third. Keep the memory
 // cache small; older covers reload quickly from the on-disk cover cache.
-const ART_BUDGET: usize = 64 * 1024 * 1024;
-const MAX_ART_IMAGES: usize = 96;
+const ART_BUDGET: usize = 40 * 1024 * 1024;
+const MAX_ART_IMAGES: usize = 64;
 const MAX_PENDING_ART: usize = 32;
 /// Covers are kept no larger than this until one is shown larger. A power of two, because older
 /// GPUs round textures with mipmaps up to one: 640 pixels take as much memory as 1024.

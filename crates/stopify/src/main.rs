@@ -590,7 +590,15 @@ impl App for Stopify {
         }
     }
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
-        ctx.request_repaint_after(Duration::from_millis(400));
+        let poll_ms = if self.task.is_some()
+            || self.desk.is_none()
+            || self.desk.as_ref().is_some_and(|d| d.extra.custom_css)
+        {
+            400
+        } else {
+            1500
+        };
+        ctx.request_repaint_after(Duration::from_millis(poll_ms));
         if self.measure_display() {
             ctx.request_repaint()
         }

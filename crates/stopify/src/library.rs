@@ -789,35 +789,36 @@ impl Desk {
         let (w, h) = (ui.available_width(), self.look.row);
         let ts = list.tracks;
         let len = list.order.map_or(ts.len(), |o| o.len().min(ts.len()));
-        let album = w > 640.
-            && !list.uri.starts_with("spotify:album:")
+        let has_album = !list.uri.starts_with("spotify:album:")
             && ts.iter().take(30).any(|t| t.album.as_ref().is_some_and(|a| !a.name.is_empty()));
         let mix = self.mixes(list.uri);
         if mix {
             self.want_tempos(list.uri, ts.len(), ts.iter().map(|t| t.uri.as_str()))
         }
-        // Tempo and key take the place of how often a song was played.
-        let tempo_w = if mix && w > 520. { 150. } else { 0. };
-        let plays = !mix && w > 860. && ts.iter().take(30).any(|t| t.playcount.is_some());
+        let has_plays = !mix && ts.iter().take(30).any(|t| t.playcount.is_some());
         let flat = css::spotify();
         if self.v.selecting && canonical_uri(list.uri) == self.v.selection_uri {
             self.track_selection_bar(ui, &list);
         }
         let choosing = self.v.selecting && canonical_uri(list.uri) == self.v.selection_uri;
         let liked_page = list.uri == LIKED || list.uri == LIKED_SONGS_URI || self.route.uri() == LIKED;
-        let added = w > 760. && (liked_page || flat && ts.iter().take(30).any(|t| !t.added_at.is_empty()));
-        const DATE_W: f32 = 132.;
-        let time_x = w - 92.;
-        let cols_right = time_x - 40.;
-        let date_x = if added { cols_right - DATE_W } else { cols_right };
-        let plays_x = if plays { date_x - if flat && added { 28. } else { 8. } - 96. } else { date_x };
+        let has_added = liked_page || flat && ts.iter().take(30).any(|t| !t.added_at.is_empty());
         let text_x = if list.art { 46. + h } else { 46. };
-        let free = plays_x - text_x - 8. - tempo_w;
-        let title_w = (if album { free * 0.57 } else { free }).max(60.);
-        let tempo_x = text_x + title_w + 18.;
-        let album_x = tempo_x + tempo_w;
+        let cols = compute_track_columns(
+            w,
+            text_x,
+            mix,
+            has_album,
+            has_added,
+            has_plays,
+            self.extra.track_columns,
+        );
         // Spotify leaves the popular songs of an artist without one.
-        let names = if flat { !list.uri.starts_with("spotify:artist:") } else { album || plays || added || mix };
+        let names = if flat {
+            !list.uri.starts_with("spotify:artist:")
+        } else {
+            cols.show_album || cols.show_plays || cols.show_added || cols.show_time || cols.tempo_w > 0.
+        };
         if names {
             let a = row(ui, if flat { 34. } else { 26. });
             let size = if flat { 12.5 } else { 12. };
@@ -826,24 +827,26 @@ impl Desk {
                 center(ui, sub(a, 0., 0., 42., 26.), "#", size, Weight::Regular, MUTED);
                 ui.painter().fill(sub(a, 0., 31., w, 1.), 0., Color::white(0.1))
             }
-            text(ui, sub(a, if flat { 46. } else { text_x }, 0., 120., 26.), tr("Title"), size, Weight::Medium, MUTED);
-            if tempo_w > 0. {
-                text(ui, sub(a, tempo_x, 0., 60., 26.), tr("BPM"), size, Weight::Medium, MUTED);
-                text(ui, sub(a, tempo_x + 76., 0., 70., 26.), tr("Key"), size, Weight::Medium, MUTED)
+            text(ui, sub(a, if flat { 46. } else { text_x }, 0., cols.title_w.min(120.), 26.), tr("Title"), size, Weight::Medium, MUTED);
+            if cols.tempo_w > 0. {
+                text(ui, sub(a, cols.tempo_x, 0., 60., 26.), tr("BPM"), size, Weight::Medium, MUTED);
+                text(ui, sub(a, cols.tempo_x + 76., 0., 70., 26.), tr("Key"), size, Weight::Medium, MUTED)
             }
-            if album {
-                text(ui, sub(a, album_x, 0., 120., 26.), tr("Album"), size, Weight::Medium, MUTED);
+            if cols.show_album {
+                text(ui, sub(a, cols.album_x, 0., cols.album_w.min(120.), 26.), tr("Album"), size, Weight::Medium, MUTED);
             }
-            if added {
-                text(ui, sub(a, date_x, 0., DATE_W, 26.), tr("Date added"), size, Weight::Medium, MUTED);
+            if cols.show_added {
+                text(ui, sub(a, cols.date_x, 0., TrackColumnLayout::DATE_W, 26.), tr("Date added"), size, Weight::Medium, MUTED);
             }
-            if plays {
-                right(ui, sub(a, plays_x, 0., 92., 26.), tr("Plays"), size, Weight::Medium, MUTED);
+            if cols.show_plays {
+                right(ui, sub(a, cols.plays_x, 0., TrackColumnLayout::PLAYS_W, 26.), tr("Plays"), size, Weight::Medium, MUTED);
             }
-            if flat {
-                ui.painter().icon(vec2(a.left() + time_x + 42., a.top() + 13.), 17., Icon::Clock, muted_color())
-            } else {
-                right(ui, sub(a, time_x, 0., 50., 26.), tr("Time"), size, Weight::Medium, MUTED)
+            if cols.show_time {
+                if flat {
+                    ui.painter().icon(vec2(a.left() + cols.time_x + 42., a.top() + 13.), 17., Icon::Clock, muted_color())
+                } else {
+                    right(ui, sub(a, cols.time_x, 0., 50., 26.), tr("Time"), size, Weight::Medium, MUTED)
+                }
             }
         }
         let n = list.limit.min(len);
@@ -907,52 +910,54 @@ impl Desk {
             }
             let artists = !t.artist_names.is_empty();
             let y = b.height() * 0.5;
-            let title = sub(b, text_x, if artists { y - 20. } else { y - 11. }, title_w, 22.);
+            let title = sub(b, text_x, if artists { y - 20. } else { y - 11. }, cols.title_w, 22.);
             let (size, weight) = if flat { (14.5, Weight::Regular) } else { (14.5, Weight::Semibold) };
             text(ui, title, name, size, weight, if on { accent_color() } else { WHITE });
             let mut on_artist = false;
             if artists {
                 let artists_x = if t.explicit {
-                    text_x + explicit_badge(ui, sub(b, text_x, y, 17., 18.))
+                    text_x + explicit_badge(ui, sub(b, text_x, y, 14., 18.))
                 } else {
                     text_x
                 };
-                let artists_w = (title_w - (artists_x - text_x)).max(10.);
+                let artists_w = (cols.title_w - (artists_x - text_x)).max(10.);
                 on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, artists_w, 18.), t, 12.2);
             }
-            if let Some(tempo) = self.tempo(&t.uri).filter(|_| tempo_w > 0.).cloned() {
-                text(ui, mid(tempo_x, 60.), &format!("{:.0}", tempo.bpm), 12.5, Weight::Regular, MUTED);
-                mixer::key_chip(ui, mid(tempo_x + 76., 60.), &tempo)
+            if let Some(tempo) = self.tempo(&t.uri).filter(|_| cols.tempo_w > 0.).cloned() {
+                text(ui, mid(cols.tempo_x, 60.), &format!("{:.0}", tempo.bpm), 12.5, Weight::Regular, MUTED);
+                mixer::key_chip(ui, mid(cols.tempo_x + 76., 60.), &tempo)
             }
             // The player passes over what it cannot play.
             let later = (i + 1..n).filter(|_| mix && t.is_playable()).filter_map(|n| ts.get(list.order.map_or(n, |o| o[n])));
             if let Some(next) = later.into_iter().find(|t| t.is_playable() && !self.track_blocked(t)) {
                 self.transition_chip(ui, id.with("transition"), sub(area, if flat { 46. } else { 42. }, step * i as f32 + h, w - 46., mixer::GAP), list.uri, [t, next])
             }
-            if let Some(al) = t.album.as_ref().filter(|_| album) {
-                let a = mid(album_x, date_x - album_x - 14.);
+            if let Some(al) = t.album.as_ref().filter(|_| cols.show_album) {
+                let a = mid(cols.album_x, cols.album_w);
                 if link_text_ex(ui, id.with("album"), a, &al.name, 12.2, Weight::Regular, MUTED).0 && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
                 }
             }
-            if added {
+            if cols.show_added {
                 let when = format_added_at(&t.added_at);
                 if !when.is_empty() {
-                    text(ui, mid(date_x, DATE_W), &when, 12.2, Weight::Regular, MUTED);
+                    text(ui, mid(cols.date_x, TrackColumnLayout::DATE_W), &when, 12.2, Weight::Regular, MUTED);
                 }
             }
-            if let Some(n) = t.playcount.filter(|_| plays) {
-                right(ui, mid(plays_x, 92.), &format_count(n), 12.2, Weight::Regular, MUTED);
+            if let Some(n) = t.playcount.filter(|_| cols.show_plays) {
+                right(ui, mid(cols.plays_x, TrackColumnLayout::PLAYS_W), &format_count(n), 12.2, Weight::Regular, MUTED);
             }
-            self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, hover);
-            let time = if t.duration_ms == 0 {
-                "–".into()
-            } else if flat && mix {
-                format_ms(t.duration_ms.saturating_add(500))
-            } else {
-                format_ms(t.duration_ms)
-            };
-            right(ui, mid(time_x, 50.), &time, 12.2, Weight::Regular, MUTED);
+            self.heart(ui, id.with("like"), sub(b, cols.heart_x, y - 17., 34., 34.), t, hover);
+            if cols.show_time {
+                let time = if t.duration_ms == 0 {
+                    "–".into()
+                } else if flat && mix {
+                    format_ms(t.duration_ms.saturating_add(500))
+                } else {
+                    format_ms(t.duration_ms)
+                };
+                right(ui, mid(cols.time_x, 50.), &time, 12.2, Weight::Regular, MUTED);
+            }
             let old = ui.opacity;
             ui.opacity *= hover;
             let dots = icon(ui, id.with("dots"), sub(b, w - 38., y - 17., 34., 34.), Icon::Ellipsis, tr("Song options"), false);
@@ -1149,5 +1154,147 @@ mod tests {
         assert_eq!(names(LibrarySort::Added), ["Liked Songs", "Night Ferry", "Mix", "Coast", "ember", "Trips"]);
         assert_eq!(names(LibrarySort::Name), ["Coast", "ember", "Liked Songs", "Mix", "Night Ferry", "Trips"]);
         assert_eq!(names(LibrarySort::Creator), ["Liked Songs", "Mix", "Night Ferry", "ember", "Coast", "Trips"], "a generated name is no creator");
+    }
+    #[test]
+    fn track_columns_protect_title_and_never_overlap() {
+        let all = TrackColumns::default();
+        let text_x = 98.;
+        // Ultra-narrow: drops optional columns including time to keep title readable.
+        let narrow = compute_track_columns(360., text_x, false, true, true, true, all);
+        assert!(!narrow.show_album && !narrow.show_added && !narrow.show_plays && !narrow.show_time);
+        assert!(narrow.title_w >= 170.);
+        // Medium narrow: keeps time, hides album/date/plays so title stays >= MIN_TITLE.
+        let small = compute_track_columns(560., text_x, false, true, true, true, all);
+        assert!(small.show_time && !small.show_album && !small.show_added && !small.show_plays);
+        assert!(small.title_w >= TrackColumnLayout::MIN_TITLE);
+        // Medium: adds album first, before date added and plays.
+        let med = compute_track_columns(720., text_x, false, true, true, true, all);
+        assert!(med.show_album && med.show_time);
+        assert!(!med.show_added && !med.show_plays);
+        assert!(med.title_w >= TrackColumnLayout::MIN_TITLE);
+        assert!(med.album_x + med.album_w <= med.plays_x);
+        // Wide: shows all columns with zero overlap between title, album, plays, date, heart, time.
+        let wide = compute_track_columns(1200., text_x, false, true, true, true, all);
+        assert!(wide.show_album && wide.show_added && wide.show_plays && wide.show_time);
+        assert!(text_x + wide.title_w < wide.album_x);
+        assert!(wide.album_x + wide.album_w <= wide.plays_x);
+        assert!(wide.plays_x + TrackColumnLayout::PLAYS_W <= wide.date_x);
+        assert!(wide.date_x + TrackColumnLayout::DATE_W <= wide.heart_x);
+        assert!(wide.heart_x + 34. <= wide.time_x);
+        // User toggles hide specific columns cleanly and reclaim width.
+        let hidden = TrackColumns { hide_album: true, hide_added: true, hide_plays: true, hide_time: true };
+        let minimal = compute_track_columns(1200., text_x, false, true, true, true, hidden);
+        assert!(!minimal.show_album && !minimal.show_added && !minimal.show_plays && !minimal.show_time);
+        assert!(minimal.title_w > 980.);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TrackColumnLayout {
+    pub show_album: bool,
+    pub show_added: bool,
+    pub show_plays: bool,
+    pub show_time: bool,
+    pub tempo_w: f32,
+    pub title_w: f32,
+    pub tempo_x: f32,
+    pub album_x: f32,
+    pub album_w: f32,
+    pub plays_x: f32,
+    pub date_x: f32,
+    pub heart_x: f32,
+    pub time_x: f32,
+}
+
+impl TrackColumnLayout {
+    pub const MIN_TITLE: f32 = 220.;
+    pub const DATE_W: f32 = 132.;
+    pub const PLAYS_W: f32 = 92.;
+}
+
+pub(crate) fn compute_track_columns(
+    w: f32,
+    text_x: f32,
+    mix: bool,
+    has_album: bool,
+    has_added: bool,
+    has_plays: bool,
+    prefs: TrackColumns,
+) -> TrackColumnLayout {
+    const MIN_ALBUM: f32 = 140.;
+    const PLAYS_SLOT: f32 = 108.;
+    const DATE_SLOT: f32 = TrackColumnLayout::DATE_W + 16.;
+    const TEMPO_W: f32 = 150.;
+
+    let right_no_time = (w - 78.).max(text_x + 80.);
+    let show_time = !prefs.hide_time && (w - 132. - text_x) >= TrackColumnLayout::MIN_TITLE;
+    let (time_x, heart_x, cols_right) = if show_time {
+        let tx = w - 92.;
+        (tx, tx - 34., tx - 40.)
+    } else {
+        (w, w - 76., right_no_time)
+    };
+
+    let avail = (cols_right - text_x).max(60.);
+    let tempo_w = if mix && avail >= TrackColumnLayout::MIN_TITLE + TEMPO_W + 18. {
+        TEMPO_W
+    } else {
+        0.
+    };
+    let mut extra = (avail - tempo_w - TrackColumnLayout::MIN_TITLE).max(0.);
+
+    // Keep Album longest; drop Plays first, then Date added, then Album as window shrinks.
+    let want_album = has_album && !prefs.hide_album;
+    let want_added = has_added && !prefs.hide_added;
+    let want_plays = has_plays && !prefs.hide_plays;
+
+    let mut show_album = want_album && extra >= MIN_ALBUM + 14.;
+    if show_album {
+        extra -= MIN_ALBUM + 14.;
+    }
+    let can_added = !want_album || show_album;
+    let show_added = can_added && want_added && extra >= DATE_SLOT;
+    if show_added {
+        extra -= DATE_SLOT;
+    }
+    let can_plays = can_added && (!want_added || show_added);
+    let show_plays = can_plays && want_plays && extra >= PLAYS_SLOT;
+
+    let date_x = if show_added { cols_right - TrackColumnLayout::DATE_W } else { cols_right };
+    let plays_x = if show_plays { date_x - PLAYS_SLOT } else { date_x };
+    let free = (plays_x - text_x - tempo_w - 12.).max(60.);
+
+    let (title_w, tempo_x, album_x, album_w) = if show_album {
+        let t_w = (free * 0.58)
+            .max(TrackColumnLayout::MIN_TITLE)
+            .min((free - (MIN_ALBUM + 14.)).max(TrackColumnLayout::MIN_TITLE.min(free)));
+        let tx = text_x + t_w + 18.;
+        let ax = tx + tempo_w;
+        let aw = (plays_x - ax - 14.).max(0.);
+        if aw < 120. {
+            show_album = false;
+            (free, text_x + free + 18., plays_x, 0.)
+        } else {
+            (t_w, tx, ax, aw)
+        }
+    } else {
+        let t_w = free;
+        (t_w, text_x + t_w + 18., plays_x, 0.)
+    };
+
+    TrackColumnLayout {
+        show_album,
+        show_added,
+        show_plays,
+        show_time,
+        tempo_w,
+        title_w,
+        tempo_x,
+        album_x,
+        album_w,
+        plays_x,
+        date_x,
+        heart_x,
+        time_x,
     }
 }

@@ -46,10 +46,6 @@ pub struct Head<'a> {
     /// What saving this page stores. `None` when it cannot be saved.
     pub saves: Option<LibraryKind>,
     pub own: bool,
-    /// Playlist page URI when this page can be downloaded for offline listening.
-    pub download: Option<&'a str>,
-    /// Album page URI for downloading its songs to the download folder.
-    pub export_album: Option<&'a str>,
     pub rows: Rows<'a>,
 }
 impl<'a> Head<'a> {
@@ -80,8 +76,6 @@ impl<'a> Head<'a> {
             liked: false,
             saves: None,
             own: false,
-            download: None,
-            export_album: None,
             rows: Rows { name, uri, tracks, order: None, own: None, limit: usize::MAX, art: true },
         };
         match p {
@@ -89,7 +83,6 @@ impl<'a> Head<'a> {
                 h.liked = l.uri == LIKED;
                 h.own = !h.liked && l.owner == "You";
                 h.saves = (!h.liked && !h.own).then_some(LibraryKind::Playlist);
-                h.download = Some(&l.uri);
                 h.rows.own = h.own.then_some(l);
                 h.text = strip_html(&l.description);
                 if h.saves.is_some() && readable(&l.owner) && l.owner != "Unknown" {
@@ -101,7 +94,6 @@ impl<'a> Head<'a> {
             Page::Album(a) => {
                 h.artists = &a.artists;
                 h.saves = Some(LibraryKind::Album);
-                h.export_album = Some(&a.uri);
                 h.rows.art = false;
                 h.facts = vec![a.year.clone(), count(a.tracks.len() as u64, "{count} song", "{count} songs"), long(a.total_ms)];
             }
@@ -474,8 +466,13 @@ impl Desk {
                 let art = h.rows.art && ui.available_width() >= TIGHT;
                 self.rows(ui, Rows { art, order: None, ..h.rows });
                 if let Page::Album(a) = p {
-                    ui.space(16.);
-                    para(ui, &a.copyright)
+                    if !a.copyright.is_empty() {
+                        ui.space(10.);
+                        let w = ui.available_width().min(680.);
+                        let l = ui.layout_text(&a.copyright, &TextStyle::new(11.).wrap(w));
+                        let r = row(ui, l.size.y);
+                        ui.painter().text(r.min, &l, faint_color());
+                    }
                 }
             }
         }
@@ -792,114 +789,6 @@ impl Desk {
                 self.change(ui.ctx, Change::Save(item, !saved))
             }
             x += if follow { follow_w + 16. } else if words { save_w + 8. } else { step };
-        }
-        if let Some(uri) = h.download {
-            let uri = canonical_uri(uri);
-            let state = match self.download.as_ref().filter(|d| d.uri == uri) {
-                Some(d) => DownloadButton::Active {
-                    done: d.done,
-                    total: d.total,
-                    canceling: d.canceling,
-                },
-                None if self.is_downloaded(&uri) => DownloadButton::Done,
-                None => DownloadButton::Idle,
-            };
-            let (label, symbol, on, kind) = match state {
-                DownloadButton::Active { done, total, canceling } => {
-                    let label = if canceling {
-                        tr("Canceling…").to_string()
-                    } else if total > 0 {
-                        tf(
-                            "Downloading {done} of {total}",
-                            &[("done", &done.to_string()), ("total", &total.to_string())],
-                        )
-                    } else {
-                        tr("Downloading…").to_string()
-                    };
-                    (label, if canceling { Icon::Check } else { Icon::Close }, canceling, 1u8)
-                }
-                DownloadButton::Done => (tr("Downloaded").to_string(), if flat { Icon::DownloadCircle } else { Icon::Check }, true, 2),
-                DownloadButton::Idle => (tr("Download").to_string(), if flat { Icon::DownloadCircle } else { Icon::Download }, false, 0),
-            };
-            let pill_w = ui.ctx.measure(&label, 14., Weight::Semibold).x + 51.;
-            let words = !flat && a.width() >= x + pill_w + 48.;
-            let icon_only = !words && a.width() >= x + 44. + 40. + 4.;
-            if words || icon_only {
-                let w = if words { pill_w.max(96.) } else { side };
-                let pressed = if flat {
-                    download_button(ui, "download", mid(x, side, side), state)
-                } else if words {
-                    pill(ui, "download", mid(x, w, 36.), &label, Some(symbol), on)
-                } else {
-                    icon(ui, "download", mid(x, side, side), symbol, &label, on)
-                };
-                if pressed {
-                    match kind {
-                        1 => self.cancel_download(ui.ctx, &uri),
-                        2 => self.remove_download(ui.ctx, &uri),
-                        _ => self.start_download(ui.ctx, &uri),
-                    }
-                }
-                x += if flat { step } else { w + 8. };
-            }
-        }
-        if let Some(src) = h.export_album {
-            let active = self
-                .v
-                .export
-                .as_ref()
-                .filter(|e| e.source == src)
-                .map(|e| (e.done, e.total, e.canceling));
-            let state = match active {
-                Some((done, total, canceling)) => DownloadButton::Active {
-                    done,
-                    total,
-                    canceling,
-                },
-                None => DownloadButton::Idle,
-            };
-            let (label, symbol, on, kind) = match active {
-                Some((done, total, canceling)) => {
-                    let label = if canceling {
-                        tr("Canceling…").to_string()
-                    } else if total > 0 {
-                        tf(
-                            "Downloading {done} of {total}",
-                            &[("done", &done.to_string()), ("total", &total.to_string())],
-                        )
-                    } else {
-                        tr("Downloading…").to_string()
-                    };
-                    (label, if canceling { Icon::Check } else { Icon::Close }, canceling, 1u8)
-                }
-                None => (
-                    tr("Download").to_string(),
-                    if flat { Icon::DownloadCircle } else { Icon::Download },
-                    false,
-                    0u8,
-                ),
-            };
-            let pill_w = ui.ctx.measure(&label, 14., Weight::Semibold).x + 51.;
-            let words = !flat && a.width() >= x + pill_w + 48.;
-            let icon_only = !words && a.width() >= x + 44. + 40. + 4.;
-            if words || icon_only {
-                let w = if words { pill_w.max(96.) } else { side };
-                let pressed = if flat {
-                    download_button(ui, "export-album", mid(x, side, side), state)
-                } else if words {
-                    pill(ui, "export-album", mid(x, w, 36.), &label, Some(symbol), on)
-                } else {
-                    icon(ui, "export-album", mid(x, side, side), symbol, &label, on)
-                };
-                if pressed {
-                    if kind == 1 {
-                        self.cancel_export(ui.ctx);
-                    } else {
-                        self.start_export(ui.ctx, h.rows.tracks.to_vec(), src.into(), None);
-                    }
-                }
-                x += if flat { step } else { w + 8. };
-            }
         }
         if icon(ui, "more", mid(x, side, side), Icon::Ellipsis, tr("More options"), false) {
             self.popup(ui.ctx, Menu::Details(uri.into(), name.into(), h.own))

@@ -318,26 +318,6 @@ impl Desk {
             para(ui, tr("DJ controls the order of this set. Your playback settings return when you play something else."));
             ui.enabled = false;
         }
-        let mut mode = match self.audio.repeat {
-            RepeatMode::Off => 0,
-            RepeatMode::Context => 1,
-            RepeatMode::Track => 2,
-        };
-        let b = self.setting(ui, tr("Repeat"));
-        let repeat_labels = [tr("Off"), tr("All"), tr("One")];
-        if ui
-            .in_rect("rep", b, |ui| {
-                ui.add(Segmented::new(&mut mode, &repeat_labels).width(b.width()))
-            })
-            .changed()
-        {
-            self.set_repeat_active(
-                [RepeatMode::Off, RepeatMode::Context, RepeatMode::Track][mode],
-            )
-        }
-        if self.setting_switch(ui, tr("Shuffle"), self.audio.shuffle) {
-            self.toggle_shuffle_active()
-        }
         if self.setting_switch(ui, tr("Auto-advance"), self.audio.auto_advance) {
             self.player.set_auto_advance(!self.audio.auto_advance)
         }
@@ -396,6 +376,28 @@ impl Desk {
         if self.setting_switch(ui, tr("Library as covers only"), self.extra.compact) {
             let next = !self.extra.compact;
             self.fold_library(next)
+        }
+        let cols = self.extra.track_columns;
+        let visible = cols.visible_count();
+        let col_state = if visible == 4 { tr("All").to_string() } else { format!("{visible}/4") };
+        if self.fold(ui, "track-columns", tr("Track list columns"), &col_state) {
+            if self.setting_switch(ui, tr("Album"), !self.extra.track_columns.hide_album) {
+                self.extra.track_columns.hide_album ^= true;
+                self.save();
+            }
+            if self.setting_switch(ui, tr("Date added"), !self.extra.track_columns.hide_added) {
+                self.extra.track_columns.hide_added ^= true;
+                self.save();
+            }
+            if self.setting_switch(ui, tr("Plays"), !self.extra.track_columns.hide_plays) {
+                self.extra.track_columns.hide_plays ^= true;
+                self.save();
+            }
+            if self.setting_switch(ui, tr("Time"), !self.extra.track_columns.hide_time) {
+                self.extra.track_columns.hide_time ^= true;
+                self.save();
+            }
+            para(ui, tr("Title and artist are always shown. Optional columns hide automatically when the window is narrow."));
         }
         if self.setting_switch(ui, tr("Canvas in Now Playing"), self.extra.canvas) {
             self.extra.canvas ^= true;

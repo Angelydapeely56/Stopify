@@ -273,42 +273,8 @@ impl Jobs {
         let j = self.clone();
         let flat = css::spotify();
         tokio::spawn(async move {
-            let disk_url = url.clone();
-            let cached_bytes = tokio::task::spawn_blocking(move || {
-                local_cover_bytes(&disk_url).or_else(|| cover_cache::load(&disk_url))
-            })
-            .await
-            .ok()
-            .flatten();
-            let (data, gone, cached) = if let Some(bytes) = cached_bytes {
-                (Some(bytes), false, true)
-            } else {
-                // The profile photo has its own slot, even while Home is fetching covers.
-                let slot = if avatar {
-                    None
-                } else {
-                    let Ok(slot) = j.limit.acquire().await else {
-                        return;
-                    };
-                    Some(slot)
-                };
-                let data = tokio::time::timeout(
-                    Duration::from_secs(14),
-                    j.api
-                        .get_public_bytes(&url, &[("User-Agent", "Spotify/1.3.14.3042")]),
-                )
-                .await;
-                drop(slot);
-                let gone = matches!(&data, Ok(Err(SpotifyError::Status { status: 404, .. })));
-                let data = data.ok().and_then(Result::ok);
-                #[cfg(feature = "lab")]
-                let data = data.or_else(|| lab::fixture::image(&url));
-                (data, gone, false)
-            };
-            let store_url = (!cached).then(|| url.clone());
-            let img = tokio::task::spawn_blocking(move || {
-                let data = data?;
-                if let Some(store_url) = store_url.as_deref() {
+            let decode = move |data: Vec<u8>, store_url: Option<&str>| {
+                if let Some(store_url) = store_url {
                     cover_cache::store(store_url, &data);
                 }
                 let img = image::load_from_memory(&data).ok()?;
@@ -343,11 +309,49 @@ impl Jobs {
                     u32::from_be_bytes([0, avg[0], avg[1], avg[2]]),
                     backdrop,
                 ))
+            };
+            let disk_url = url.clone();
+            // Load and decode a cached cover in a single blocking job to avoid an extra thread hop.
+            let cached_result = tokio::task::spawn_blocking(move || {
+                let bytes = local_cover_bytes(&disk_url).or_else(|| cover_cache::load(&disk_url))?;
+                Some(decode(bytes, None))
             })
             .await
             .ok()
             .flatten();
-            j.send(Event::Art(url, img.ok_or(gone), cached));
+            if let Some(img) = cached_result {
+                j.send(Event::Art(url, img.ok_or(false), true));
+                return;
+            }
+            // The profile photo has its own slot, even while Home is fetching covers.
+            let slot = if avatar {
+                None
+            } else {
+                let Ok(slot) = j.limit.acquire().await else {
+                    return;
+                };
+                Some(slot)
+            };
+            let data = tokio::time::timeout(
+                Duration::from_secs(14),
+                j.api
+                    .get_public_bytes(&url, &[("User-Agent", "Spotify/1.3.14.3042")]),
+            )
+            .await;
+            drop(slot);
+            let gone = matches!(&data, Ok(Err(SpotifyError::Status { status: 404, .. })));
+            let data = data.ok().and_then(Result::ok);
+            #[cfg(feature = "lab")]
+            let data = data.or_else(|| lab::fixture::image(&url));
+            let store_url = url.clone();
+            let img = tokio::task::spawn_blocking(move || {
+                let data = data?;
+                decode(data, Some(&store_url))
+            })
+            .await
+            .ok()
+            .flatten();
+            j.send(Event::Art(url, img.ok_or(gone), false));
         });
     }
     pub fn tempos(&self, uris: Vec<String>, tx: mpsc::Sender<mixer::Loaded>) {

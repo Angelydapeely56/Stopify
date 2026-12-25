@@ -559,10 +559,29 @@ impl VolumeLevel {
     }
 }
 
+/// Which optional columns are hidden in playlist and album track lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TrackColumns {
+    pub hide_album: bool,
+    pub hide_added: bool,
+    pub hide_plays: bool,
+    pub hide_time: bool,
+}
+impl TrackColumns {
+    pub fn visible_count(&self) -> usize {
+        usize::from(!self.hide_album)
+            + usize::from(!self.hide_added)
+            + usize::from(!self.hide_plays)
+            + usize::from(!self.hide_time)
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
     pub bar_tools: BarTools,
+    pub track_columns: TrackColumns,
     pub open_pane: Pane,
     pub open_settings: HashSet<String>,
     /// Version of the interface. `None` until the listener has chosen one.
@@ -580,6 +599,7 @@ pub struct Extras {
     /// with the title they had then.
     pub home_order: Vec<String>,
     pub home_hidden: Vec<(String, String)>,
+    pub home_hidden_groups: Vec<String>,
     /// The player bar reaches over the whole window.
     pub wide_bar: bool,
     pub no_normalize: bool,

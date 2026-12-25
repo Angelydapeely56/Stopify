@@ -561,7 +561,7 @@ impl Desk {
             let quality_w = format_line
                 .as_ref()
                 .map_or(0., |line| ui.ctx.measure(line, size * 0.74, Weight::Medium).x);
-            title.max(artists + if t.explicit { 24. } else { 0. }).max(quality_w).ceil()
+            title.max(artists + if t.explicit { EXPLICIT_BADGE_ADVANCE } else { 0. }).max(quality_w).ceil()
         };
         let can_like = !local_files::is_local_uri(&t.uri) && t.narration.is_none();
         let show_heart;
@@ -595,8 +595,8 @@ impl Desk {
                 ui.opacity = base * alpha;
                 text(ui, top.translate(by), name(s), size, Weight::Semibold, WHITE);
                 let low = if s.explicit {
-                    explicit_badge(ui, sub(low.translate(by), 0., 0., 17., low.height()));
-                    sub(low, 24., 0., (low.width() - 24.).max(0.), low.height())
+                    let e = explicit_badge(ui, sub(low.translate(by), 0., 0., 14., low.height()));
+                    sub(low, e, 0., (low.width() - e).max(0.), low.height())
                 } else {
                     low
                 };
@@ -634,8 +634,8 @@ impl Desk {
             self.expand_player()
         }
         let low = if t.explicit {
-            explicit_badge(ui, sub(low, 0., 0., 17., low.height()));
-            sub(low, 24., 0., (low.width() - 24.).max(0.), low.height())
+            let e = explicit_badge(ui, sub(low, 0., 0., 14., low.height()));
+            sub(low, e, 0., (low.width() - e).max(0.), low.height())
         } else {
             low
         };
@@ -1079,7 +1079,7 @@ impl Desk {
                 WHITE,
             );
             let artist_x = if t.explicit {
-                54. + explicit_badge(ui, sub(b, 54., 25., 17., 18.))
+                54. + explicit_badge(ui, sub(b, 54., 25., 14., 18.))
             } else {
                 54.
             };

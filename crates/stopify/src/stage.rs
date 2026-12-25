@@ -574,8 +574,8 @@ impl Desk {
             let about = sub(a, 0., 0., w, 100.);
             self.v.right_targets.push((about, Menu::track(t.clone(), None)));
             let low = if t.explicit {
-                explicit_badge(ui, sub(low, 0., 0., 17., low.height()));
-                sub(low, 24., 0., (low.width() - 24.).max(0.), low.height())
+                let e = explicit_badge(ui, sub(low, 0., 0., 14., low.height()));
+                sub(low, e, 0., (low.width() - e).max(0.), low.height())
             } else {
                 low
             };
@@ -637,8 +637,8 @@ impl Desk {
             self.heart(ui, "like", sub(a, w - 34., a.height() * 0.5 - 17., 34., 34.), &song, 1.);
             let a = row(ui, 24.);
             let a = if song.explicit {
-                explicit_badge(ui, sub(a, 0., 0., 17., a.height()));
-                sub(a, 24., 0., (a.width() - 24.).max(0.), a.height())
+                let e = explicit_badge(ui, sub(a, 0., 0., 14., a.height()));
+                sub(a, e, 0., (a.width() - e).max(0.), a.height())
             } else {
                 a
             };
@@ -660,7 +660,7 @@ impl Desk {
                 self.cover(ui, sub(b, 4., 4., 48., 48.), &item.track.art, false, Icon::Music);
                 text(ui, sub(b, 64., 7., w - 72., 22.), &item.track.title, 14., Weight::Semibold, WHITE);
                 let artist_x = if item.track.explicit {
-                    64. + explicit_badge(ui, sub(b, 64., 29., 17., 18.))
+                    64. + explicit_badge(ui, sub(b, 64., 29., 14., 18.))
                 } else {
                     64.
                 };

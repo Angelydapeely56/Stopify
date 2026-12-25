@@ -1811,7 +1811,7 @@ impl Desk {
                                     self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect()
                                 }
                             }
-                            if self.pages.len() > 48 {
+                            if self.pages.len() > 20 {
                                 self.pages.retain(|k, _| {
                                     *k == self.route
                                         || *k == Route::Profile
@@ -1846,15 +1846,6 @@ impl Desk {
                             if !self.extra.playlist_covers.is_empty() {
                                 apply_playlist_covers(Arc::make_mut(&mut p), &self.extra.playlist_covers);
                             }
-                            let facets = if let Page::Home(h) = p.as_ref() {
-                                h.chips
-                                    .iter()
-                                    .filter(|c| !c.id.is_empty())
-                                    .map(|c| Route::Home(c.id.clone()))
-                                    .collect::<Vec<_>>()
-                            } else {
-                                Vec::new()
-                            };
                             // A search shows folders too, so any of them can change it.
                             let (library, any) = (r == Route::library(), matches!(r, Route::Library(_)));
                             self.pages.insert(r, p);
@@ -1863,15 +1854,6 @@ impl Desk {
                             }
                             if library {
                                 self.mark_played()
-                            }
-                            for facet in facets {
-                                if facet != self.route
-                                    && !self.pages.contains_key(&facet)
-                                    && !self.loading.contains_key(&facet)
-                                    && !self.errors.contains_key(&facet)
-                                {
-                                    self.reload(facet);
-                                }
                             }
                         }
                         Err(e) => {
@@ -2123,9 +2105,13 @@ impl Desk {
         } else if busy {
             35
         } else if self.audio.is_playing() {
-            125
+            if self.v.expanded || matches!(self.v.pane, Pane::Lyrics | Pane::Details) {
+                125
+            } else {
+                200
+            }
         } else {
-            420
+            1500
         };
         ctx.request_repaint_after(Duration::from_millis(delay))
     }
