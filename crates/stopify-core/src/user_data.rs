@@ -61,7 +61,7 @@ fn adopt(old: &Path, new: &Path) -> bool {
     for file in ["local_files.json", "interface.json", "downloads.json"] {
         let path = new.join(file);
         let Ok(text) = fs::read_to_string(&path) else { continue };
-        let fixed = text.replace("rustify-cover:", "stopify-cover:").replace(&from, &to);
+        let fixed = text.replace(&format!("{OLD}-cover:"), "stopify-cover:").replace(&from, &to);
         if fixed != text {
             let tmp = path.with_extension("tmp");
             if fs::write(&tmp, fixed).is_ok() {
@@ -219,13 +219,13 @@ mod tests {
     fn the_old_folder_moves_once_with_all_it_has() {
         let base = std::env::temp_dir().join(format!("stopify-adopt-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        let (old, new) = (base.join("rustify"), base.join("stopify"));
+        let (old, new) = (base.join(OLD), base.join("stopify"));
         assert!(adopt(&old, &new) && !new.exists(), "nothing to take over");
         fs::create_dir_all(old.join("cache/audio")).unwrap();
         assert!(adopt(&old, &new) && !new.exists(), "a folder of somebody else stays");
         fs::write(old.join("session.json"), "login").unwrap();
         fs::write(old.join("cache/audio/a.ogg"), "song").unwrap();
-        let cover = serde_json::json!({ "cover": format!("rustify-cover:{}", old.join("covers").join("a.jpg").display()) });
+        let cover = serde_json::json!({ "cover": format!("{OLD}-cover:{}", old.join("covers").join("a.jpg").display()) });
         fs::write(old.join("local_files.json"), cover.to_string()).unwrap();
         assert!(adopt(&old, &new) && !old.exists());
         assert_eq!(fs::read_to_string(new.join("session.json")).unwrap(), "login");
