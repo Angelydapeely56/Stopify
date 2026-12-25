@@ -7,6 +7,9 @@ use rust_glass::geometry::lerp;
 pub const RAIL: f32 = 70.;
 /// The narrowest library with names. How wide it gets is up to the page.
 const SHELF_MIN: f32 = 280.;
+/// Narrowest and widest widths for the right side panel (Lyrics / Queue / Details).
+pub const INSPECTOR_MIN: f32 = 280.;
+pub const INSPECTOR_MAX: f32 = 640.;
 /// The page next to the library keeps this, however far the edge between them is dragged.
 pub const PAGE_MIN: f32 = 420.;
 /// Between a panel and the page next to it, on top of the margin.
@@ -22,6 +25,12 @@ pub const SLIDE: Tuning = Tuning::new(0.28, 1.);
 /// is nothing between covers and names, so it goes to the closest.
 fn shelf_at(w: f32, room: f32) -> Option<f32> {
     (w > (RAIL + SHELF_MIN) * 0.5).then(|| w.clamp(SHELF_MIN, room.max(SHELF_MIN)))
+}
+
+/// Clamped width for the right side panel when dragged to `w`, given `room` available.
+pub fn inspector_at(w: f32, room: f32) -> f32 {
+    let hi = room.min(INSPECTOR_MAX).max(INSPECTOR_MIN);
+    w.clamp(INSPECTOR_MIN, hi)
 }
 
 impl Desk {
@@ -399,7 +408,11 @@ impl Desk {
             self.v.last_pane = self.v.pane;
         }
         let most = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN;
-        let (edge, room) = self.fit_library(ctx, most, side_open);
+        let inspector_room = (s.width() - RAIL - PAGE_MIN - 4. * gap - 2. * GUTTER).max(INSPECTOR_MIN);
+        let inspector_r = (side_open && !self.v.fullscreen && inspector_room > INSPECTOR_MIN + 1.)
+            .then(|| self.pull_inspector(ctx, t.side, inspector_room));
+        let side_w = self.inspector_width(t.side, inspector_room);
+        let (edge, room) = self.fit_library(ctx, most, side_open, side_w);
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
         let pane = slide(ctx, "inspector", side_open);
@@ -419,14 +432,14 @@ impl Desk {
 
         // Below everything, the player bar takes its room from the panels at the sides.
         // With both side panels open the title would disappear below 400 px.
-        let tight = side_open && s.width() - RAIL - t.side - 4. * gap - 2. * GUTTER < PAGE_MIN;
+        let tight = side_open && s.width() - RAIL - side_w - 4. * gap - 2. * GUTTER < PAGE_MIN;
         let wide = slide(ctx, "wide-bar", self.extra.wide_bar || tight);
         let whole = s.width() - 2. * gap;
         let whole_h = if whole < playback::COMPACT_BAR { 104. } else { 76. };
         let h = s.bottom() - top - gap - (whole_h + gap) * wide * (1. - expand);
         let w = lerp(self.library_width(room), RAIL, fold);
         let shelf = rect(gap - (w + gap) * away, top, w, h);
-        let inspector = rect(s.right() - (t.side + gap) * pane, top, t.side, h);
+        let inspector = rect(s.right() - (side_w + gap) * pane, top, side_w, h);
         let area = Rect { min: vec2(shelf.right() + gap, s.top()), max: vec2(inspector.left() - gap, s.bottom()) };
         let page = area.shrink2(vec2(GUTTER, 0.));
 
@@ -489,6 +502,7 @@ impl Desk {
                 ui.opacity = opacity;
             });
         }
+        self.inspector_edge(ctx, inspector, inspector_r.filter(|_| pane > 0.99), inspector_room);
         self.playlist_find_bar(ctx, list_find_rect, list_find, lang_alpha);
         self.recent_searches(ctx);
         self.library_menu(ctx);
@@ -496,8 +510,8 @@ impl Desk {
     }
     /// Folds the library where the window has no room for it. `most` is what it may take while no
     /// side panel is open. Returns its edge, unless that is stuck, and the room there is for it.
-    pub fn fit_library(&mut self, ctx: &mut Context, most: f32, side_open: bool) -> (Option<Response>, f32) {
-        let room = most - if side_open { self.look.side + self.look.gap } else { 0. };
+    pub fn fit_library(&mut self, ctx: &mut Context, most: f32, side_open: bool, side_width: f32) -> (Option<Response>, f32) {
+        let room = most - if side_open { side_width + self.look.gap } else { 0. };
         // Zoom leaves the smallest window a hair short of its size.
         let fits = room > SHELF_MIN - 0.5;
         self.v.library_stuck = most <= SHELF_MIN - 0.5;
@@ -507,6 +521,70 @@ impl Desk {
         let edge = (fits && !self.v.fullscreen).then(|| self.pull_library(ctx, room));
         self.v.rail = !fits || if self.v.library_narrow { !self.v.library_open } else { self.extra.compact };
         (edge, room)
+    }
+    /// Width of the right side panel (Lyrics / Queue / Details) when open.
+    pub fn inspector_width(&self, default_w: f32, room: f32) -> f32 {
+        let w = if self.extra.inspector_width > 0. { self.extra.inspector_width } else { default_w };
+        inspector_at(w, room)
+    }
+    /// Resizes the right side panel while its left edge is dragged, or with arrow keys.
+    /// Double-clicking the edge resets it to the default width.
+    pub fn pull_inspector(&mut self, ctx: &mut Context, default_w: f32, room: f32) -> Response {
+        let id = Id::new("inspector-edge");
+        let layer = ctx.layer(id, Order::Bar);
+        let r = ctx.interact(id, self.v.inspector_edge, Rect::EVERYTHING, layer, Sense::Drag);
+        let now = self.inspector_width(default_w, room);
+        let mut reset = ctx.input.double_clicked && r.hovered;
+        let mut to = ctx.take_access_number(id).map(|w| w as f32);
+        if r.pressed {
+            self.v.inspector_pull = now;
+        } else if r.held && r.delta.x != 0. {
+            self.v.inspector_pull -= r.delta.x;
+            to = Some(self.v.inspector_pull);
+        }
+        if r.focused {
+            if ctx.input.take_key(Key::Left) {
+                to = Some(now + 20.);
+            } else if ctx.input.take_key(Key::Right) {
+                to = Some(now - 20.);
+            } else if ctx.input.take_key(Key::Enter) || ctx.input.take_key(Key::Space) {
+                reset = true;
+            }
+        }
+        if reset {
+            self.extra.inspector_width = 0.;
+            self.save();
+        } else if let Some(w) = to {
+            self.extra.inspector_width = inspector_at(w.round(), room);
+            if !r.held {
+                self.save();
+            }
+        }
+        if r.released {
+            self.save();
+        }
+        if r.hovered || r.held {
+            ctx.cursor = rust_glass::context::Cursor::ResizeHorizontal;
+        }
+        r
+    }
+    /// The drag handle between the page and the right side panel.
+    pub fn inspector_edge(&mut self, ctx: &mut Context, panel: Rect, r: Option<Response>, room: f32) {
+        let gap = self.look.gap;
+        let a = rect(panel.left() - gap, panel.top(), gap + 4., panel.height());
+        self.v.inspector_edge = if r.is_some() { a } else { Rect::default() };
+        let Some(r) = r else { return };
+        let layer = ctx.layer(r.id, Order::Bar);
+        let mut ui = Ui::new(ctx, layer, r.id, a);
+        let t = ui.ctx.animate_bool(r.id.with("hover"), r.hovered || r.held, Tuning::SNAP);
+        let line = Rect::from_center_size(vec2(panel.left() - gap * 0.5, a.center().y), vec2(3., (a.height() - 2. * self.look.radius).max(24.)));
+        ui.painter().fill(line, Corner::Capsule, Color::white(0.32 * t));
+        ui.focus_ring(r.id, line, 5.);
+        if let Some(n) = ui.access(r.id, rust_glass::accessibility::Role::Slider, a) {
+            let max = room.min(INSPECTOR_MAX).max(INSPECTOR_MIN);
+            n.label(tr("Side panel width")).numeric(panel.width().into(), INSPECTOR_MIN.into(), max.into(), None);
+        }
+        ui.ctx.focusable(r.id);
     }
     /// Width of the library when it is open.
     pub fn library_width(&self, room: f32) -> f32 {
@@ -1063,5 +1141,14 @@ mod tests {
         assert_eq!(shelf_at(200., 900.), Some(SHELF_MIN));
         assert_eq!(shelf_at(150., 900.), None);
         assert_eq!(shelf_at(-40., 900.), None);
+    }
+
+    #[test]
+    fn the_right_side_panel_stays_within_bounds() {
+        assert_eq!(inspector_at(380., 900.), 380.);
+        assert_eq!(inspector_at(120., 900.), INSPECTOR_MIN);
+        assert_eq!(inspector_at(900., 900.), INSPECTOR_MAX);
+        assert_eq!(inspector_at(500., 420.), 420., "clamps to remaining room when window is tighter");
+        assert_eq!(inspector_at(500., 200.), INSPECTOR_MIN, "never shrinks below minimum width");
     }
 }
