@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const DISK_BUDGET: u64 = 256 * 1024 * 1024;
+const DISK_BUDGET: u64 = 128 * 1024 * 1024;
 const MAX_ENTRY: u64 = 16 * 1024 * 1024;
 static WRITES: AtomicU64 = AtomicU64::new(0);
 

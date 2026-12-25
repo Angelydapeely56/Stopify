@@ -675,8 +675,9 @@ struct Transfer {
 }
 
 pub struct Updater {
+    #[cfg(all(test, feature = "lab"))]
+    pub(crate) simulated_update: Option<bool>,
     check_rx: Option<Receiver<Result<Option<UpdateRelease>, String>>>,
-    manual: bool,
     offer: Option<UpdateRelease>,
     transfer: Option<Transfer>,
     ready: Option<StagedUpdate>,
@@ -692,8 +693,9 @@ pub struct Updater {
 impl Default for Updater {
     fn default() -> Self {
         Self {
+            #[cfg(all(test, feature = "lab"))]
+            simulated_update: None,
             check_rx: None,
-            manual: false,
             offer: None,
             transfer: None,
             ready: None,
@@ -715,44 +717,28 @@ impl Drop for Updater {
     }
 }
 
-/// Whether the app looks for new releases by itself.
-pub const UPDATES: bool = false;
-
 impl Updater {
-    pub fn check(&mut self, manual: bool) {
-        if !UPDATES { return; }
-        if self.check_rx.is_some() || self.transfer.is_some() {
+    /// Only contact GitHub when the listener asks from Settings.
+    pub fn check_now(&mut self) {
+        if self.checking() || self.offer.is_some() || self.transfer.is_some() || self.restarting {
             return;
-        }
-        if self.offer.is_some() && self.closing_at.is_none() && manual {
-            return;
-        }
-        if self.closing_at.is_some() {
-            self.offer = None;
-            self.closing_at = None;
         }
         self.failed = None;
-        self.ready = None;
         self.status = tr("Checking for updates…").into();
-        self.manual = manual;
         let (tx, rx) = mpsc::channel();
         self.check_rx = Some(rx);
+        #[cfg(all(test, feature = "lab"))]
+        if let Some(available) = self.simulated_update.take() {
+            tx.send(Ok(available.then(|| UpdateRelease {
+                version: "99.0.0".into(), asset: asset_name("99.0.0"), size: 40_000_000,
+                url: String::new(), sha256: String::new(),
+            }))).unwrap();
+            return;
+        }
         std::thread::spawn(move || {
-            if !manual {
-                std::thread::sleep(Duration::from_secs(2));
-            }
             prune_previous();
             let _ = tx.send(fetch_latest());
         });
-    }
-
-    /// Called from Settings. Returns true when a check was started.
-    pub fn check_now(&mut self) -> bool {
-        if self.check_rx.is_some() || self.transfer.is_some() {
-            return false;
-        }
-        self.check(true);
-        true
     }
 
     pub fn visible(&self) -> bool {
@@ -861,16 +847,12 @@ impl Updater {
                             self.ready = None;
                         }
                         Ok(Ok(None)) => {
-                            self.status = tr("Stopify is up to date").into();
-                            if self.manual {
-                                ctx.toast(Some(Icon::Check), tr("Stopify is up to date"));
-                            }
+                            self.status = tr("No new updates").into();
+                            ctx.toast(Some(Icon::Check), &self.status);
                         }
                         Ok(Err(_)) | Err(_) => {
                             self.status = tr("Couldn’t check for updates").into();
-                            if self.manual {
-                                ctx.toast(Some(Icon::Warning), tr("Couldn’t check for updates"));
-                            }
+                            ctx.toast(Some(Icon::Warning), &self.status);
                         }
                     }
                 }
@@ -1015,7 +997,7 @@ impl Updater {
                         &[("version", &release.version)],
                     )
                 } else if failed {
-                    tr("Couldn’t download the update").to_string()
+                    self.status.clone()
                 } else {
                     tf(
                         "Stopify {version}  ·  {size} MB",
@@ -1398,6 +1380,16 @@ impl News {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "queries Stopify's public GitHub release metadata"]
+    fn check_public_release() {
+        let latest = fetch_latest().expect("query Stopify releases");
+        if let Some(release) = latest {
+            assert!(version_newer(&release.version, CURRENT_VERSION));
+            assert_eq!(release.asset, asset_name(&release.version));
+        }
+    }
 
     #[test]
     fn news_once_after_upgrade_only() {

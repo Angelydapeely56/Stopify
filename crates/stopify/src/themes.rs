@@ -90,18 +90,57 @@ impl Preset {
     }
 }
 
-const GAP: f32 = 12.;
-const NAME: f32 = 36.;
-fn grid(w: f32) -> (usize, f32, f32) {
-    let columns = ((w + GAP) / 172.).floor().clamp(2., 5.);
-    let card = (w - GAP * (columns - 1.)) / columns;
-    (columns as usize, card, (card - 16.) * 0.52 + 8. + NAME)
+/// Store the listener's exact choices. Adapt only the rendered colors so
+/// white text and the dark play icon remain legible on extreme selections.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Palette {
+    top: u32,
+    bottom: u32,
+    accent: u32,
 }
-/// How tall [`cards`] are when they get `w`.
-pub fn cards_height(w: f32) -> f32 {
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self { top: 0x493568, bottom: 0x100f27, accent: 0xf39acf }
+    }
+}
+
+impl Palette {
+    pub fn theme(self, skin: Skin) -> CustomTheme {
+        let surface = |rgb| {
+            let (h, s, v) = Color::hex(rgb).to_hsv();
+            Color::from_hsv(h, s, v.min(0.44))
+        };
+        let top = surface(self.top);
+        let bottom = surface(self.bottom);
+        let panel = bottom.lerp(top, 0.3).lerp(Color::BLACK, 0.32);
+        let accent = Color::hex(self.accent);
+        let accent = if accent.luma() < 0.56 { accent.lerp(Color::WHITE, (0.56 - accent.luma()) / (1. - accent.luma())) } else { accent };
+        let preset = Preset {
+            id: "custom", name: "Custom", base: 0x090914, panel: panel.to_hex(),
+            raised: panel.lerp(Color::WHITE, 0.08).to_hex(),
+            hover: panel.lerp(Color::WHITE, 0.16).to_hex(),
+            text: 0xffffff, muted: 0xd3d3df, accent: accent.to_hex(),
+        };
+        CustomTheme {
+            bg_top: Some(top), bg_bottom: Some(bottom),
+            bg_glow: Some(accent.fade(0.08)), ..preset.colors(skin)
+        }
+    }
+}
+
+const GAP: f32 = 8.;
+const NAME: f32 = 32.;
+fn grid(w: f32) -> (usize, f32, f32) {
+    let card = (w - GAP * 4.) / 5.;
+    (5, card, (card - 16.) * 0.52 + 8. + NAME)
+}
+
+fn cards_height(w: f32, expanded: bool) -> f32 {
     let (columns, _, h) = grid(w);
-    let rows = (PRESETS.len() + 1).div_ceil(columns) as f32;
-    rows * (h + GAP) - GAP
+    let rows = if expanded { (PRESETS.len() + 1).div_ceil(columns) } else { 1 };
+    rows as f32 * (h + GAP) - GAP
 }
 /// A window in the colors of a theme.
 fn preview(ui: &mut Ui, a: Rect, theme: &CustomTheme) {
@@ -132,13 +171,13 @@ fn preview(ui: &mut Ui, a: Rect, theme: &CustomTheme) {
     p.fill(at(37., 41.8, 4.6, 4.6), Corner::Capsule, accent);
 }
 /// Every theme. Returns the id of the one that was pressed.
-pub fn cards(ui: &mut Ui, a: Rect, on: &str) -> Option<&'static str> {
+fn cards(ui: &mut Ui, a: Rect, on: &str, expanded: bool) -> Option<&'static str> {
     let (columns, w, h) = grid(a.width());
-    let on = find(on).map_or("", |p| p.id);
+    let on = if on == "custom" { on } else { find(on).map_or("", |p| p.id) };
     let mut picked = None;
     let all = std::iter::once(("", tr("Default"), CustomTheme::default()))
         .chain(PRESETS.iter().map(|p| (p.id, p.name, p.colors(if css::spotify() { Skin::Spotify } else { Skin::Glass }))));
-    for (n, (id, name, theme)) in all.enumerate() {
+    for (n, (id, name, theme)) in all.take(if expanded { PRESETS.len() + 1 } else { 5 }).enumerate() {
         let b = sub(a, (n % columns) as f32 * (w + GAP), (n / columns) as f32 * (h + GAP), w, h);
         let (r, hover) = hit(ui, ("theme", id), b, name);
         let t = ui.ctx.animate_bool(r.id.with("on"), on == id, Tuning::SNAP);
@@ -146,10 +185,16 @@ pub fn cards(ui: &mut Ui, a: Rect, on: &str) -> Option<&'static str> {
         ui.painter().stroke(b, 12., 2., accent_color().fade(t.max(hover * 0.5)));
         let pic = sub(b, 8., 8., w - 16., (w - 16.) * 0.52);
         preview(ui, pic, &theme);
-        let label = rect(b.left() + 10., pic.bottom(), w - 20. - 20. * t, NAME);
-        text(ui, label, name, 13.5, Weight::Semibold, WHITE);
+        let short = if w < 154. && id == "catppuccin" { "Mocha" } else { name };
+        let label = rect(b.left() + 4., pic.bottom(), w - 8., NAME);
+        center(ui, label, short, if w < 92. { 11. } else { 13. }, Weight::Semibold, WHITE);
         if t > 0.01 {
-            ui.painter().icon(vec2(b.right() - 18., label.center().y), 16. * t, Icon::CheckCircle, accent_color().fade(t));
+            let badge = rect(b.right() - 23., b.top() + 4., 19., 19.);
+            ui.painter().fill(badge, Corner::Capsule, Color::black(0.75 * t));
+            ui.painter().icon(badge.center(), 15. * t, Icon::Check, accent_color().fade(t));
+        }
+        if r.hovered && (w < 115. || short != name) {
+            rust_glass::widgets::popup::tooltip(ui.ctx, r.id, b, name);
         }
         if r.clicked() {
             picked = Some(id)
@@ -159,9 +204,59 @@ pub fn cards(ui: &mut Ui, a: Rect, on: &str) -> Option<&'static str> {
 }
 
 impl Desk {
+    pub fn theme_settings(&mut self, ui: &mut Ui) {
+        let expanded = self.v.all_themes;
+        let a = row(ui, cards_height(ui.available_width(), expanded));
+        if let Some(id) = cards(ui, a, &self.extra.theme, expanded) {
+            self.set_theme(ui.ctx, id);
+        }
+        let custom = self.extra.theme == "custom";
+        let a = row(ui, 38.);
+        let w = ((a.width() - 8.) * 0.5).min(172.);
+        let toggle = if expanded { tr("See less") } else { tr("See more") };
+        let arrow = if expanded { Icon::ChevronUp } else { Icon::ChevronDown };
+        if pill(ui, "more-themes", sub(a, 0., 0., w, 38.), toggle, Some(arrow), false) {
+            self.v.all_themes = !expanded;
+            ui.ctx.request_repaint();
+        }
+        let edit = sub(a, w + 8., 0., w, 38.);
+        self.v.settings_find.mark(ui, edit, tr("Custom theme"));
+        if pill(ui, "custom-theme", edit, tr("Custom theme"), Some(Icon::Pencil), custom) && !custom {
+            self.set_theme(ui.ctx, "custom");
+        }
+        if !custom { return; }
+        let a = row(ui, 56.);
+        let theme = self.extra.custom_colors.theme(self.extra.skin.unwrap_or_default());
+        ui.painter().gradient(a, 12., theme.bg_top.unwrap(), theme.bg_bottom.unwrap(), vec2(1., 0.));
+        ui.painter().stroke(a, 12., 1., Color::white(0.16));
+        text(ui, a.shrink2(vec2(16., 0.)), tr("Gradient"), 15., Weight::Semibold, WHITE);
+        let mut palette = self.extra.custom_colors;
+        for (label, rgb) in [
+            (tr("Gradient top"), &mut palette.top),
+            (tr("Gradient bottom"), &mut palette.bottom),
+            (tr("Accent color"), &mut palette.accent),
+        ] {
+            let b = self.setting_with(ui, label, 140.);
+            let mut color = Color::hex(*rgb);
+            let r = ui.in_rect(label, sub(b, 94., 2., 46., 30.), |ui| ui.color_picker(&mut color));
+            ui.ctx.access_label(r.id, label);
+            *rgb = color.to_hex();
+            text(ui, sub(b, 0., 0., 90., 34.), &format!("#{:06X}", *rgb), 14., Weight::Medium, MUTED);
+        }
+        let a = row(ui, 36.);
+        if pill(ui, "reset-colors", sub(a, 0., 0., 156., 36.), tr("Reset colors"), None, false) {
+            palette = Palette::default();
+        }
+        if palette != self.extra.custom_colors {
+            self.extra.custom_colors = palette;
+            self.v.color_dirty = true;
+            ui.ctx.request_repaint();
+        }
+    }
+
     pub fn set_theme(&mut self, ctx: &mut Context, id: &str) {
         self.extra.theme = id.to_owned();
-        css::set_preset(id);
+        css::set_preset(id, self.extra.custom_colors);
         self.save();
         ctx.request_repaint()
     }
@@ -215,12 +310,12 @@ mod tests {
         let nord = find("nord").unwrap();
         for skin in Skin::ALL.map(|s| s.0) {
             css::set_skin(skin);
-            css::set_preset("nord");
+            css::set_preset("nord", Palette::default());
             css::set_active(CustomTheme { accent: Some(Color::hex(0xff0000)), ..Default::default() });
             let t = css::active();
             assert_eq!(t.accent, Some(Color::hex(0xff0000)));
             assert_eq!((t.text, t.panel), (Some(Color::hex(nord.text)), Some(Color::hex(nord.panel))));
-            css::set_preset("");
+            css::set_preset("", Palette::default());
             assert_ne!(css::active().panel, Some(Color::hex(nord.panel)));
             css::set_active(CustomTheme::default());
         }

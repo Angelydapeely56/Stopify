@@ -1,35 +1,22 @@
-# Stopify 0.2.0
+# Stopify 0.2.1
 
-Stopify is a Spotify player for Windows with its own interface. You sign in with your Spotify account and get your playlists, liked songs, podcasts and recommendations in a light, native app. This is the first release.
+Stopify is a lightweight, native Spotify client for Windows. This release reorganizes Settings, improves playlist readability and homepage customization, refines the UI, and lowers RAM, cache, CPU, and idle GPU usage.
 
-## What it can do
+## What's new
 
-- Play your songs, playlists and podcasts from Spotify
-- Crossfade between songs, all at the same loudness
-- Use your phone as the remote, without getting up
-- Gapless playback, and a crossfade of up to 12 seconds
-- Music files from your own disk, and playlists downloaded for offline listening
-- Lyrics that follow the song, word by word where they are available
-- A glass look or one close to the Spotify desktop app, with 15 themes
-- A home page where you move sections or turn them off
-- An equalizer with presets, effects and a live spectrum
-- JavaScript extensions, much like those of Spicetify
-- A mini player, media keys, shortcuts, a sleep timer and an interface in 13 languages
-
-To use your phone as the remote, open Spotify on it, tap the devices button and choose this computer.
-
-## What it is not
-
-- It is not made or approved by Spotify. It is an independent project.
-- It is not a way around Spotify. You need your own account, and some songs and Lossless need Premium.
-- It is not a web page in a window. There is no browser inside.
-- It is not finished. If something breaks, please open an issue. Settings has a button that copies the details that help.
+- Structured Settings with category tabs (`General`, `Audio`, `Appearance`, `Performance`, `Controls`, `System`, `All`), accent-marked section headers with subtitles, bordered cards, indented fold guides, and `Ctrl+F` search
+- Responsive playlist columns that keep Title and Artist readable on narrow windows, plus customizable visibility toggles for `Album`, `Date added`, `Plays`, and `Time`
+- Category toggles for dynamic Home page sections (`For fans of …`, `More like …`, `Made for you`, `Because you listen to …`, `Popular with listeners of …`, etc.) instead of cluttering the list with individual duplicates
+- Removed duplicate `Shuffle` and `Repeat` controls from Settings
+- Moved playlist and album download actions into the `...` more options menu, refined the explicit (`E`) badge, and made album copyright text smaller
+- Full-window artwork viewer and compact thumbnail preview, customizable player bar tools, compact themes with a saved gradient and accent picker, and manual release checks
+- Lower RAM, disk cache, CPU, and idle GPU usage with smarter idle repaints, tighter cache budgets, single-hop cached cover decoding, and no eager prefetching of unvisited Home tabs
 
 ## Downloads
 
 | File | |
 | --- | --- |
-| `Stopify-0.2.0-Setup.exe` | Installs Stopify on Windows 10 or 11 |
-| `Stopify-0.2.0-Portable.exe` | Runs without installing |
+| `Stopify-0.2.1-Setup.exe` | Installs Stopify on Windows 10 or 11 |
+| `Stopify-0.2.1-Portable.exe` | Runs without installing |
 
 The files are not signed yet, so Windows may show a warning about an unknown publisher the first time. `SHA256SUMS.txt` lets you check that a download arrived intact.

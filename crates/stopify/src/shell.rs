@@ -73,12 +73,16 @@ impl Desk {
         }
         self.v.editing = false
     }
+    pub fn can_find(&self) -> bool {
+        self.route == Route::Settings || self.on_playlist()
+    }
     /// Whether the current page is a playlist (including Liked Songs).
     pub fn on_playlist(&self) -> bool {
         matches!(self.pages.get(&self.route).map(AsRef::as_ref), Some(Page::List(_)))
     }
-    /// Closes the on-demand Ctrl+F playlist filter and restores the full track list.
+    /// Close Ctrl+F and discard the page-specific matches.
     pub fn close_playlist_find(&mut self, ctx: &mut Context) {
+        self.v.settings_find = Default::default();
         self.v.playlist_find_open = false;
         self.v.playlist_find_focus = false;
         self.v.playlist_find_typing = false;
@@ -145,8 +149,12 @@ impl Desk {
             self.history_forward();
             return;
         }
+        if self.route == Route::Settings && self.v.playlist_find_typing && ctx.input.take_key(Key::Enter) {
+            self.v.settings_find.next(ctx.input.modifiers.shift);
+            return;
+        }
         if command(ctx, Key::Char('f')) {
-            if self.on_playlist() {
+            if self.can_find() {
                 self.v.search_history_open = false;
                 self.v.expanded = false;
                 if self.v.fullscreen {
@@ -305,9 +313,11 @@ impl Desk {
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
         #[cfg(feature = "lab")]
         self.lab_keys(ctx);
+        // Keep the live page behind the preview, but never click through it.
+        let preview_input = self.v.enlarged_art.is_some().then(|| std::mem::take(&mut ctx.input));
         let show_news = self.begin(ctx);
         css::set_skin(self.extra.skin.unwrap_or_default());
-        css::set_preset(&self.extra.theme);
+        css::set_preset(&self.extra.theme, self.extra.custom_colors);
         self.look.apply(ctx);
         self.extra.graphics.apply(ctx, self.extra.eco, self.extra.reduce);
         css::apply_to_context(ctx, ACCENT);
@@ -316,7 +326,11 @@ impl Desk {
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
             self.spotify_layout(ctx)
         } else {
-            if self.extra.graphics == Graphics::Off {
+            if self.extra.theme == "custom" && self.extra.graphics == Graphics::Off {
+                let all = ctx.screen;
+                let theme = css::active();
+                ctx.background().gradient(all, 0., theme.bg_top.unwrap_or(Color::BLACK), theme.bg_bottom.unwrap_or(Color::BLACK), vec2(0.25, 1.));
+            } else if self.extra.graphics == Graphics::Off {
                 let all = ctx.screen;
                 ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::hex(0x141419)));
             } else {
@@ -325,6 +339,26 @@ impl Desk {
             self.layout(ctx)
         }
         self.overlays(ctx, show_news);
+        if let Some(input) = preview_input {
+            ctx.input = input;
+            self.artwork_view(ctx);
+        }
+        if self.v.color_dirty && !ctx.input.down {
+            self.save();
+            self.v.color_dirty = false;
+        }
+        // Task Manager can terminate us without a shutdown event.
+        let changed = !cfg!(test) && self.v.snapshot_ready && (self.prefs.volume != self.local.volume
+            || (self.local.context_uri != stopify_core::dj::URI
+                && (self.prefs.shuffle != self.local.shuffle
+                    || self.prefs.auto_advance != self.local.auto_advance
+                    || !self.prefs.repeat.eq_ignore_ascii_case(match self.local.repeat {
+                        RepeatMode::Off => "off", RepeatMode::Context => "context", RepeatMode::Track => "track",
+                    }))));
+        if self.extra.open_pane != self.v.pane || (changed && !ctx.input.down) {
+            self.extra.open_pane = self.v.pane;
+            self.save();
+        }
         #[cfg(feature = "lab")]
         self.tuner(ctx);
     }
@@ -358,9 +392,11 @@ impl Desk {
         let lang_slide = lang_ease.map_or(0., |e| 8. * (1. - e));
 
         // Below everything, the player bar takes its room from the panels at the sides.
-        let wide = slide(ctx, "wide-bar", self.extra.wide_bar);
+        // With both side panels open the title would disappear below 400 px.
+        let tight = side_open && s.width() - RAIL - t.side - 4. * gap - 2. * GUTTER < PAGE_MIN;
+        let wide = slide(ctx, "wide-bar", self.extra.wide_bar || tight);
         let whole = s.width() - 2. * gap;
-        let whole_h = if whole < 560. { 104. } else { 76. };
+        let whole_h = if whole < playback::COMPACT_BAR { 104. } else { 76. };
         let h = s.bottom() - top - gap - (whole_h + gap) * wide * (1. - expand);
         let w = lerp(self.library_width(room), RAIL, fold);
         let shelf = rect(gap - (w + gap) * away, top, w, h);
@@ -392,10 +428,10 @@ impl Desk {
             });
         }
         let bar_w = lerp(page.width().min(PLAYER), whole, wide);
-        let small = bar_w < 560.;
+        let small = bar_w < playback::COMPACT_BAR;
         let bar_h = if small { 104. } else { 76. };
         let bar = rect(lerp(page.center().x - page.width().min(PLAYER) * 0.5, gap, wide), s.bottom() - gap - bar_h, bar_w, bar_h);
-        let list_find = self.v.playlist_find_open && self.on_playlist() && expand < 0.5;
+        let list_find = self.v.playlist_find_open && self.can_find() && expand < 0.5;
         let list_find_w = page.width().min(440.);
         let list_find_rect = rect(page.center().x - list_find_w * 0.5, field.bottom() + 8., list_find_w, 44.);
         self.v.floating = [
@@ -801,7 +837,7 @@ impl Desk {
             ui.ctx.set_focus(None)
         }
     }
-    /// Floating Ctrl+F filter bar shown only on demand inside a playlist.
+    /// Floating Ctrl+F field shared by settings and playlists.
     pub fn playlist_find_bar(&mut self, ctx: &mut Context, panel: Rect, open: bool, alpha: f32) {
         let t = ctx.animate_bool(Id::new("playlist-find"), open, Tuning::SNAP);
         if t <= 0.001 && !open {
@@ -826,6 +862,7 @@ impl Desk {
             let a = ui.available();
             let close_w = 32.;
             let close_rect = sub(a, a.width() - close_w - 2., (a.height() - close_w) * 0.5, close_w, close_w);
+            let hint = if self.route == Route::Settings { tr("Find in settings") } else { tr("Find in playlist") };
             let count_text = (!self.v.playlist_find_query.trim().is_empty())
                 .then_some(self.v.playlist_find_matches)
                 .flatten()
@@ -838,17 +875,21 @@ impl Desk {
                 ui.add(
                     TextEdit::new(&mut self.v.playlist_find_query)
                         .search()
-                        .hint(tr("Find in playlist"))
+                        .hint(hint)
                         .width(input_w),
                 )
             });
-            ui.ctx.access_label(r.id, tr("Find in playlist"));
+            ui.ctx.access_label(r.id, hint);
             if std::mem::take(&mut self.v.playlist_find_focus) {
                 ui.ctx.set_focus(Some(r.id));
                 ui.ctx.request_repaint();
             }
             if r.changed {
-                self.v.playlist_find_scroll_top = true;
+                if self.route == Route::Settings {
+                    self.v.settings_find = settings::Find::new(&self.v.playlist_find_query);
+                } else {
+                    self.v.playlist_find_scroll_top = true;
+                }
             }
             self.v.playlist_find_typing = r.focused;
             self.v.editing |= r.focused;

@@ -204,7 +204,31 @@ pub fn apply_playlist_covers(page: &mut Page, covers: &HashMap<String, String>) 
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum BarTool {
+    Lyrics, Queue, Details, Devices, Output, Mini, Full, Song, Canvas, Shuffle, Repeat, Like,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BarTools(pub [BarTool; 3]);
+
+impl Default for BarTools {
+    fn default() -> Self {
+        Self([BarTool::Lyrics, BarTool::Queue, BarTool::Devices])
+    }
+}
+
+impl BarTools {
+    pub fn place(&mut self, slot: usize, tool: BarTool) {
+        if let Some(from) = self.0.iter().position(|&t| t == tool) {
+            self.0.swap(from, slot);
+        } else {
+            self.0[slot] = tool;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Pane {
     #[default]
     None,
@@ -226,6 +250,15 @@ pub enum Transition {
 pub const MORPH_DURATION: f64 = 0.26;
 pub const PAGE_FADE: f64 = 0.26;
 pub const SPINNER_FADE: f64 = 0.26;
+pub struct ArtworkPreview {
+    pub art: ImageSet,
+    pub source: Rect,
+    pub round: bool,
+    pub gallery: bool,
+    pub opened: f64,
+    pub closing: Option<(f64, f32)>,
+}
+
 #[derive(Clone)]
 pub struct CoverMorph {
     pub art: ImageSet,
@@ -526,13 +559,36 @@ impl VolumeLevel {
     }
 }
 
+/// Which optional columns are hidden in playlist and album track lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TrackColumns {
+    pub hide_album: bool,
+    pub hide_added: bool,
+    pub hide_plays: bool,
+    pub hide_time: bool,
+}
+impl TrackColumns {
+    pub fn visible_count(&self) -> usize {
+        usize::from(!self.hide_album)
+            + usize::from(!self.hide_added)
+            + usize::from(!self.hide_plays)
+            + usize::from(!self.hide_time)
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
+    pub bar_tools: BarTools,
+    pub track_columns: TrackColumns,
+    pub open_pane: Pane,
+    pub open_settings: HashSet<String>,
     /// Version of the interface. `None` until the listener has chosen one.
     pub skin: Option<Skin>,
     /// Id of a theme in [`themes::PRESETS`]. Empty for the colors of the version itself.
     pub theme: String,
+    pub custom_colors: themes::Palette,
     /// The extensions that are on.
     pub extensions: Vec<extensions::Enabled>,
     pub last_volume: Option<f32>,
@@ -543,6 +599,7 @@ pub struct Extras {
     /// with the title they had then.
     pub home_order: Vec<String>,
     pub home_hidden: Vec<(String, String)>,
+    pub home_hidden_groups: Vec<String>,
     /// The player bar reaches over the whole window.
     pub wide_bar: bool,
     pub no_normalize: bool,
@@ -750,6 +807,8 @@ impl StripInertia {
 }
 #[derive(Default)]
 pub struct View {
+    #[cfg(all(test, feature = "lab"))]
+    pub test_interface: Option<std::path::PathBuf>,
     pub card_seq: u64,
     pub eq: equalizer::Editor,
     pub plan: String,
@@ -837,9 +896,13 @@ pub struct View {
     pub readings: HashMap<String, Option<Arc<Vec<stopify_core::readings::LineReading>>>>,
     /// The song that went into the played ones last.
     pub played_last: String,
-    /// The button the player menu grows from, and whether volume is in reach without it.
+    /// The button the player menu grows from, also used by the expanded player.
     pub more: Rect,
-    pub more_has_volume: bool,
+    pub settings_find: settings::Find,
+    pub settings_tab: settings::SettingsTab,
+    pub all_themes: bool,
+    pub color_dirty: bool,
+    pub enlarged_art: Option<ArtworkPreview>,
     pub local_filter: String,
     pub pane: Pane,
     pub last_pane: Pane,

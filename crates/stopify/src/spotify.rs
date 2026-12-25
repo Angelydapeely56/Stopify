@@ -86,7 +86,7 @@ impl Desk {
             side.left()
         };
         let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) };
-        let list_find = self.v.playlist_find_open && self.on_playlist() && expand < 0.5 && !full_page && !lyrics_mode;
+        let list_find = self.v.playlist_find_open && self.can_find() && expand < 0.5 && !full_page && !lyrics_mode;
         let list_find_w = (main.width() - 2. * SIDE).clamp(240., 400.);
         let list_find_rect = rect(main.right() - list_find_w - SIDE, main.top() + 12., list_find_w, 44.);
         self.v.floating = [
@@ -240,6 +240,13 @@ impl Desk {
         let scrolled = self.v.page_scroll;
         // In the background, which is below the page whichever of the two was drawn first.
         let mut p = ctx.background();
+        if self.extra.theme == "custom" {
+            let theme = css::active();
+            let top = theme.bg_top.unwrap_or(panel_color());
+            let bottom = theme.bg_bottom.unwrap_or(panel_color());
+            p.gradient(a, 8., top.fade(shown), bottom.fade(shown), vec2(0.25, 1.));
+            return;
+        }
         p.fill(a, 8., panel_color().fade(shown));
         let inside = p.add_mask(a, 8., false, Feather::default());
         p.with_mask(inside, |p| {
@@ -370,12 +377,12 @@ impl Desk {
         })
     }
     fn spotify_bar(&mut self, ui: &mut Ui, a: Rect) {
-        let w = a.width();
         let speaking = self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some());
         if speaking {
             self.v.seek = None;
         }
-        let side = w * 0.3;
+        let (mid, width) = self.bar_center(ui, a, 23., 722.);
+        let side = mid - width * 0.5;
         let art = sub(a, 12., 12., 56., 56.);
         self.now_cover(ui, art);
         let r = hit(ui, "expand", art, tr("Expand player")).0;
@@ -399,39 +406,9 @@ impl Desk {
             None
         });
         self.track_line_tempo(ui, sub(a, 80., 20., side - 88., 48.), 14., tempo.as_ref());
-        let mid = (w * 0.4).min(722.);
-        self.transport(ui, vec2(a.center().x, a.top() + 27.), 0.78);
+        self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.78);
         if !speaking {
-            self.progress(ui, sub(a, (w - mid) * 0.5, 45., mid, 32.));
-        }
-        // The volume slider takes 134 more pixels from the right-hand tools, so
-        // only draw it when the timeline still clears them by a small gap.
-        let spare = w - 348. - (w + mid) * 0.5 - 8.;
-        let loud = spare >= 0.;
-        let extra = spare.clamp(0., 36.);
-        let mut x = w - 44.;
-        self.more_button(ui, sub(a, x, 23., 34., 34.), loud);
-        x -= 34.;
-        if icon(ui, "full-screen", sub(a, x, 23., 34., 34.), Icon::ArrowsOut, tr("Full screen"), false) {
-            if self.editing_mix() {
-                self.request_mix_action(mixer::MixAction::FullScreen, ui.ctx);
-            } else {
-                self.full_screen()
-            }
-        }
-        if loud {
-            x -= 134. + extra;
-            self.volume(ui, sub(a, x, 23., 128. + extra, 34.))
-        }
-        for (i, label, pane) in [(Icon::Connect, "Devices", Pane::Connect), (Icon::MusicQueue, "Queue", Pane::Queue), (Icon::Lyrics, "Lyrics", Pane::Lyrics), (Icon::TrackDetails, "Song details", Pane::Details)] {
-            x -= 34.;
-            if icon(ui, label, sub(a, x, 23., 34., 34.), i, tr(label), self.v.pane == pane) {
-                if self.editing_mix() {
-                    self.request_mix_action(mixer::MixAction::Panel(pane), ui.ctx);
-                } else {
-                    self.flip(pane)
-                }
-            }
+            self.progress(ui, sub(a, mid - width * 0.5, 45., width, 32.));
         }
     }
     // ----- page heads -----

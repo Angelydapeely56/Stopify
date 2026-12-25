@@ -215,6 +215,7 @@ enum Do {
         source: String,
         pick: bool,
     },
+    ExportCancel,
     SelectTracks(String),
     EditProfile(String),
     CopyProfile(String),
@@ -698,25 +699,39 @@ impl Desk {
                     }
                 }
                 if matches!(m, Details(..)) {
+                    let exporting_here = self
+                        .v
+                        .export
+                        .as_ref()
+                        .is_some_and(|e| canonical_uri(&e.source) == canonical_uri(&u));
+                    if exporting_here {
+                        list.push(Entry::new(
+                            Icon::Close,
+                            tr("Cancel download"),
+                            Do::ExportCancel,
+                        ));
+                    }
                     if let Some(tracks) = self.export_tracks_for(&u) {
-                        list.push(Entry::new(
-                            Icon::Download,
-                            tr("Download all tracks"),
-                            Do::Export {
-                                tracks: tracks.clone(),
-                                source: u.clone(),
-                                pick: false,
-                            },
-                        ));
-                        list.push(Entry::new(
-                            Icon::Folder,
-                            tr("Download all to…"),
-                            Do::Export {
-                                tracks: tracks.clone(),
-                                source: u.clone(),
-                                pick: true,
-                            },
-                        ));
+                        if !exporting_here {
+                            list.push(Entry::new(
+                                Icon::Download,
+                                tr("Download all tracks"),
+                                Do::Export {
+                                    tracks: tracks.clone(),
+                                    source: u.clone(),
+                                    pick: false,
+                                },
+                            ));
+                            list.push(Entry::new(
+                                Icon::Folder,
+                                tr("Download all to…"),
+                                Do::Export {
+                                    tracks: tracks.clone(),
+                                    source: u.clone(),
+                                    pick: true,
+                                },
+                            ));
+                        }
                         if tracks.len() > 1 {
                             list.push(Entry::new(
                                 Icon::CheckCircle,
@@ -1615,6 +1630,7 @@ impl Desk {
                         self.start_export(ctx, tracks, source, None);
                     }
                 }
+                Do::ExportCancel => self.cancel_export(ctx),
                 Do::Extension(run, id) => self.extensions.press_menu(run, id),
                 Do::EditProfile(u) => self.open_profile_edit(ctx, &u),
                 Do::CopyProfile(u) => {

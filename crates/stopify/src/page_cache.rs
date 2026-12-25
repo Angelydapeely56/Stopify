@@ -3,7 +3,7 @@
 use super::*;
 use std::{fs, path::Path, time::SystemTime};
 
-const BUDGET: u64 = 48 * 1024 * 1024;
+const BUDGET: u64 = 24 * 1024 * 1024;
 const LARGEST: usize = 12 * 1024 * 1024;
 
 fn root() -> PathBuf {
@@ -29,9 +29,12 @@ pub fn load(user: &str, r: &Route) -> Option<Page> {
     read(&file(user, r)?)
 }
 pub fn store(user: &str, r: &Route, page: &Page) {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(path) = file(user, r) {
         write(&path, page);
-        prune(&root(), BUDGET);
+        if WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 8 == 7 {
+            prune(&root(), BUDGET);
+        }
     }
 }
 pub fn clear() {

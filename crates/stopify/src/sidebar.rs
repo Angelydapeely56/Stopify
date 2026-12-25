@@ -266,7 +266,7 @@ impl Desk {
         let x = ROW_PAD + 54.5;
         let w = b.width() - x - lerp(8., 42., h);
         text(ui, sub(b, x, 8.8, w, 20.), item_title(&i.uri, &i.title), TEXT, Weight::Medium, if on { accent_color() } else { WHITE });
-        let e = if explicit { explicit_badge(ui, sub(b, x, 30.2, 17., 18.)) } else { 0. };
+        let e = if explicit { explicit_badge(ui, sub(b, x, 30.2, 14., 18.)) } else { 0. };
         text(ui, sub(b, x + e, 30.2, w - e, 18.), &i18n::subtitle(&strip_html(&i.subtitle)), SMALL, Weight::Regular, muted_color().lerp(text_color(), h))
     }
     /// Keeps the song that has just begun for the list of played ones.

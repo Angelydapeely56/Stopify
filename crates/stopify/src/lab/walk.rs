@@ -182,7 +182,14 @@ impl Walk {
         let top = nodes.iter().rev().find(|n| n.label == label).unwrap_or_else(|| panic!("no widget named {label:?}")).rect.top();
         // At the edge of the page, where no slider takes the wheel.
         let v = &self.app.0.v;
-        let at = if css::spotify() { v.library_edge.right() + 12. } else { v.floating[0].left() + 2. };
+        let at = if css::spotify() {
+            v.library_edge.right() + 12.
+        } else if v.floating[1].width() < 560. && v.floating[1].width() > 0. {
+            // When the player spans both sidebars, aim at the narrow page.
+            v.floating[1].left() + 2.
+        } else {
+            v.floating[0].left() + 2.
+        };
         self.at(vec2(at, 200.));
         self.events(&[E::Scroll(vec2(0., y - top))]);
         self.wait().await;
@@ -958,6 +965,11 @@ async fn pointer_and_menus() {
     w.save("58-folder-menu");
     w.tap(Key::Escape);
     w.wait().await;
+    // The catalog has invented track IDs. Use the lab's local audio for the
+    // play/pause check so the result doesn't depend on a streaming request.
+    play_sound(&mut w, "water").await;
+    w.desk().player.send(PlayerCommand::SetPaused(true));
+    w.wait().await;
     // The big player: a press on the cover plays or pauses, and the song has its menu there.
     w.click("Expand player");
     w.wait().await;
@@ -1413,8 +1425,8 @@ async fn player_bar_columns() {
     impl App for Bar {
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
             background(ctx, self.1, 0x8056fa);
-            let a = rect(8., 8., self.2, if self.2 < 560. { 96. } else { 76. });
-            Panel::new("bar", a).padding(0.).show(ctx, |ui| self.0.player_bar(ui, a, self.2 < 560.));
+            let a = rect(8., 8., self.2, if self.2 < playback::COMPACT_BAR { 104. } else { 76. });
+            Panel::new("bar", a).padding(0.).show(ctx, |ui| self.0.player_bar(ui, a, self.2 < playback::COMPACT_BAR));
         }
     }
     let Walk { mut host, app: Demo(desk, glow, _), out, .. } = Walk::new((1060, 540)).await;
@@ -1431,17 +1443,22 @@ async fn player_bar_columns() {
             }).collect(),
             ..Default::default()
         });
-        for width in [340, 400, 559, 560, 620, 859, 860, 1040] {
+        for width in [340, 400, 420, 559, 560, 620, 739, 740, 859, 860, 1040] {
             bar.2 = width as f32;
             host.step(&mut bar, 0.05, &[]);
             let find = |s: &str| host.ctx.access_nodes().iter().find(|n| n.label == s).map(|n| n.rect);
             let heart = find("Add to Liked Songs");
-            if width == 340 {
+            let volume = find("Volume").expect("slider");
+            assert!(volume.width() >= 32. && volume.right() < width as f32);
+            for name in ["Lyrics", "Queue", "Devices", "More controls"] {
+                assert!(find(name).is_some(), "{name} at {width}");
+            }
+            if width <= 420 {
                 assert!(heart.is_none());
                 continue;
             }
             let heart = heart.expect("heart");
-            assert!(heart.right() < find(if width < 560 { "Previous" } else { "Shuffle" }).unwrap().left());
+            assert!(heart.right() < find(if (width as f32) < playback::COMPACT_BAR { "Previous" } else { "Shuffle" }).unwrap().left());
             for label in [title, "E madk1d", second] {
                 if let Some(column) = find(label) {
                     assert!(column.right() + 7. <= heart.left(), "{width}: {label}");
@@ -1683,7 +1700,10 @@ async fn settings_at_every_size() {
             w.wait().await;
             w.scroll_to("Zoom level", 260.).await;
             let (a, bar) = (w.node("Zoom level").expect("the slider").rect, w.desk().v.floating[0]);
-            assert!((a.center().x - bar.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
+            // The player can span the window with a pane open. The search
+            // field stays centered on the settings column at every width.
+            let field = w.desk().v.floating[1];
+            assert!((a.center().x - field.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
             assert!(a.width() >= 30. && a.height() >= 30.);
             assert!(a.left() >= bar.left());
             w.save(&format!("91-{tag}{also}-zoom"));
@@ -2311,5 +2331,189 @@ async fn readme_pictures() {
         }
         w.wait().await;
         w.save(&format!("readme-{name}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn custom_controls() {
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "flat")] {
+        let mut w = Walk::new(SMALL).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        w.go(Route::Settings).await;
+        w.key(Key::Char('f'), true, false);
+        w.wait().await;
+        w.text("zOoM");
+        w.wait().await;
+        w.save(&format!("find-{tag}"));
+        assert_eq!(w.desk().v.playlist_find_matches, Some((1, 1)));
+        assert!(w.find("Zoom level").is_some());
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert!(!w.desk().v.playlist_find_open);
+        w.key(Key::Char('f'), true, false);
+        w.wait().await;
+        w.text("quality");
+        w.wait().await;
+        w.tap(Key::Enter);
+        w.wait().await;
+        assert_eq!(w.desk().v.playlist_find_matches.unwrap().0, 2);
+        w.key(Key::Enter, false, true);
+        w.wait().await;
+        assert_eq!(w.desk().v.playlist_find_matches.unwrap().0, 1);
+        w.tap(Key::Escape);
+        w.go(Route::home()).await;
+        let v = w.node("Volume").unwrap().rect;
+        w.press(v.center());
+        w.wait().await;
+        assert!(w.desk().local.volume > 0.);
+        let devices = w.find("Devices").unwrap();
+        w.click("More controls");
+        w.wait().await;
+        w.save(&format!("menu-{tag}"));
+        let file = w.out.join(format!("controls-{tag}.json"));
+        w.desk().v.test_interface = Some(file.clone());
+        for (src, dst) in [("Audio output", devices), ("Audio output", w.find("Queue").unwrap())] {
+            w.at(w.find(src).unwrap_or_else(|| panic!("{src} missing on {tag}: {:?}", w.app.0.extra.bar_tools)));
+            w.events(&[E::PointerDown]);
+            w.at(dst);
+            w.frames(3);
+            assert_eq!(w.host.ctx.dragged::<BarTool>(), Some(BarTool::Output));
+            w.events(&[E::PointerUp]);
+            w.wait().await;
+        }
+        assert_eq!(w.desk().extra.bar_tools.0, [BarTool::Lyrics, BarTool::Output, BarTool::Queue]);
+        w.click("Lyrics");
+        w.wait().await;
+        assert_eq!(w.desk().extra.open_pane, Pane::Lyrics);
+        w.save(&format!("lyrics-{tag}"));
+        assert!(w.desk().v.floating[0].width() >= shell::PAGE_MIN);
+        assert!(w.find("Volume").is_some());
+        // Read while the first window is still alive, without shutdown.
+        let mut fresh = Walk::new(SMALL).await;
+        fresh.desk().extra = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        fresh.desk().restore_interface();
+        assert_eq!(fresh.desk().v.pane, Pane::Lyrics);
+        assert_eq!(fresh.desk().extra.bar_tools, w.desk().extra.bar_tools);
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert_eq!(w.desk().extra.open_pane, Pane::None);
+        let closed: Extras = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(closed.open_pane, Pane::None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn enlarge_artwork() {
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "flat")] {
+        let mut w = Walk::new(SMALL).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        for (kind, id) in [("album", "water"), ("playlist", "m_rain"), ("artist", "vera")] {
+            let route = Route::item(&format!("spotify:{kind}:{id}"));
+            w.go(route.clone()).await;
+            w.click("Enlarge artwork");
+            w.frames(5);
+            assert!(w.desk().v.enlarged_art.is_some());
+            w.save(&format!("opening-{tag}-{kind}"));
+            w.wait().await;
+            assert!(w.find("More controls").is_some(), "the page stays visible");
+            assert!(w.desk().v.enlarged_art.is_some(), "{tag} {kind}");
+            w.save(&format!("photo-{tag}-{kind}"));
+            match kind {
+                "album" => w.tap(Key::Escape),
+                "playlist" => w.click("Close artwork"),
+                _ => w.press(vec2(380., 270.)),
+            }
+            assert!(w.desk().v.enlarged_art.as_ref().is_some_and(|p| p.closing.is_some()));
+            w.wait().await;
+            assert!(w.desk().v.enlarged_art.is_none());
+            assert!(w.desk().route == route);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn theme_editor_and_updates() {
+    for (skin, tag, size) in [(Skin::Glass, "glass", NORMAL), (Skin::Spotify, "flat", SMALL)] {
+        let mut w = Walk::new(size).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        w.go(Route::Settings).await;
+        w.scroll_to("Dracula", 170.).await;
+        w.save(&format!("themes-{tag}"));
+        assert!(w.node_anywhere("Tokyo Night").is_none());
+        w.click("See more");
+        w.wait().await;
+        assert!(w.node_anywhere("Tokyo Night").is_some());
+        w.scroll_to("See less", 210.).await;
+        w.click("See less");
+        w.wait().await;
+        w.scroll_to("Custom theme", 190.).await;
+        w.click("Custom theme");
+        w.wait().await;
+        assert_eq!(w.desk().extra.theme, "custom");
+        w.scroll_to("Gradient top", 230.).await;
+        w.save(&format!("custom-colors-{tag}"));
+        let path = w.out.join(format!("colors-{tag}.json"));
+        w.desk().v.test_interface = Some(path.clone());
+        let original = w.desk().extra.custom_colors;
+        let swatch = w.find("Gradient top").unwrap();
+        w.press(swatch);
+        w.wait().await;
+        w.save(&format!("colors-popup-{tag}"));
+        w.press(swatch + vec2(-60., 55.));
+        w.wait().await;
+        assert_ne!(original, w.desk().extra.custom_colors);
+        w.tap(Key::Escape);
+        w.wait().await;
+        let saved: Extras = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.theme, "custom");
+        assert_eq!(saved.custom_colors, w.desk().extra.custom_colors);
+        w.scroll_to("Reset colors", 230.).await;
+        w.click("Reset colors");
+        w.wait().await;
+        assert_eq!(original, w.desk().extra.custom_colors);
+        w.scroll_to("Check for updates", 290.).await;
+        w.desk().updater.simulated_update = Some(false);
+        w.click("Check for updates");
+        w.wait().await;
+        assert_eq!(w.desk().updater.summary(), "No new updates");
+        w.save(&format!("updates-{tag}"));
+        w.desk().updater.simulated_update = Some(true);
+        w.click("Check for updates");
+        w.wait().await;
+        assert!(w.find("Update Now").is_some());
+        w.save(&format!("offer-{tag}"));
+        w.click("Not Now");
+        w.wait().await;
+        assert!(!w.desk().updater.visible());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn about_legal_notices() {
+    for (skin, tag, size) in [(Skin::Glass, "glass", NORMAL), (Skin::Spotify, "flat", SMALL)] {
+        let mut w = Walk::new(size).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        w.go(Route::Settings).await;
+        let label = "Legal notices and licenses";
+        w.scroll_to(label, 245.).await;
+        w.save(&format!("about-{tag}"));
+        w.click(label);
+        w.wait().await;
+        assert!(w.desk().extra.open_settings.contains("legal"));
+        assert!(w.node_anywhere("Spotify Terms of Use").is_some());
+        assert!(w.node_anywhere("Spotify Privacy Policy").is_some());
+        w.save(&format!("legal-{tag}"));
+        w.click(label);
+        w.wait().await;
+        assert!(!w.desk().extra.open_settings.contains("legal"));
+        assert!(w.node_anywhere("Check for updates").is_some());
     }
 }

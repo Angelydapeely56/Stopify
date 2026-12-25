@@ -46,10 +46,6 @@ pub struct Head<'a> {
     /// What saving this page stores. `None` when it cannot be saved.
     pub saves: Option<LibraryKind>,
     pub own: bool,
-    /// Playlist page URI when this page can be downloaded for offline listening.
-    pub download: Option<&'a str>,
-    /// Album page URI for downloading its songs to the download folder.
-    pub export_album: Option<&'a str>,
     pub rows: Rows<'a>,
 }
 impl<'a> Head<'a> {
@@ -80,8 +76,6 @@ impl<'a> Head<'a> {
             liked: false,
             saves: None,
             own: false,
-            download: None,
-            export_album: None,
             rows: Rows { name, uri, tracks, order: None, own: None, limit: usize::MAX, art: true },
         };
         match p {
@@ -89,7 +83,6 @@ impl<'a> Head<'a> {
                 h.liked = l.uri == LIKED;
                 h.own = !h.liked && l.owner == "You";
                 h.saves = (!h.liked && !h.own).then_some(LibraryKind::Playlist);
-                h.download = Some(&l.uri);
                 h.rows.own = h.own.then_some(l);
                 h.text = strip_html(&l.description);
                 if h.saves.is_some() && readable(&l.owner) && l.owner != "Unknown" {
@@ -101,7 +94,6 @@ impl<'a> Head<'a> {
             Page::Album(a) => {
                 h.artists = &a.artists;
                 h.saves = Some(LibraryKind::Album);
-                h.export_album = Some(&a.uri);
                 h.rows.art = false;
                 h.facts = vec![a.year.clone(), count(a.tracks.len() as u64, "{count} song", "{count} songs"), long(a.total_ms)];
             }
@@ -324,6 +316,13 @@ impl Desk {
                 self.page(ui, route, p)
             });
             position = scroll_position(ui, "page").y;
+            if *route == Route::Settings && !self.v.rendering_old {
+                if let Some(y) = self.v.settings_find.scroll_target() {
+                    let offset = position + y - area.top() - top_inset - 66.;
+                    set_scroll_offset(ui, "page", vec2(0., offset.max(0.)));
+                    ui.ctx.request_repaint();
+                }
+            }
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
                 if y > 0.5 {
@@ -467,8 +466,13 @@ impl Desk {
                 let art = h.rows.art && ui.available_width() >= TIGHT;
                 self.rows(ui, Rows { art, order: None, ..h.rows });
                 if let Page::Album(a) = p {
-                    ui.space(16.);
-                    para(ui, &a.copyright)
+                    if !a.copyright.is_empty() {
+                        ui.space(10.);
+                        let w = ui.available_width().min(680.);
+                        let l = ui.layout_text(&a.copyright, &TextStyle::new(11.).wrap(w));
+                        let r = row(ui, l.size.y);
+                        ui.painter().text(r.min, &l, faint_color());
+                    }
                 }
             }
         }
@@ -588,9 +592,78 @@ impl Desk {
             }
         }
         if !self.morph_hides_hero(ui.ctx.time) {
-            self.cover(ui, a, art, round, fallback)
+            self.cover(ui, a, art, round, fallback);
+            if !self.v.rendering_old {
+                self.artwork_button(ui, a, art, round, false);
+            }
         }
     }
+
+    pub fn artwork_button(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet, round: bool, gallery: bool) {
+        if art.sources.is_empty() || !ui.clip.intersects(&a) {
+            return;
+        }
+        let (r, hover) = hit(ui, "enlarge-artwork", a, tr("Enlarge artwork"));
+        if hover > 0.01 || r.focused {
+            let alpha = if r.focused { 1. } else { hover };
+            let b = Rect::from_center_size(a.center(), Vec2::splat(42.));
+            let mut p = ui.painter();
+            p.fill(b, Corner::Capsule, Color::black(0.65 * alpha));
+            p.icon(b.center(), 22., Icon::ArrowsOut, WHITE.fade(alpha));
+        }
+        if r.clicked() {
+            self.v.enlarged_art = Some(ArtworkPreview {
+                art: art.clone(), source: a, round, gallery, opened: ui.ctx.time, closing: None,
+            });
+            ui.ctx.set_focus(None);
+            ui.ctx.request_repaint();
+        }
+    }
+
+    pub fn artwork_view(&mut self, ctx: &mut Context) {
+        let Some(mut view) = self.v.enlarged_art.take() else { return };
+        let screen = ctx.screen;
+        let now = ctx.time;
+        let t = match view.closing {
+            Some((start, from)) => from * (1. - stage::phase(now, start, 0.20)),
+            None if ctx.theme.reduce_motion => 1.,
+            None => stage::phase(now, view.opened, 0.28),
+        };
+        if view.closing.is_some() && (ctx.theme.reduce_motion || t <= 0.001) {
+            ctx.request_repaint();
+            return;
+        }
+        if t < 1. || view.closing.is_some() {
+            ctx.request_repaint();
+        }
+        let src = view.source;
+        let side = if view.gallery {
+            screen.height() * 0.64
+        } else {
+            (src.width() * 2.55).min(screen.height() * 0.46).max(src.width() * 1.55)
+        }.min(screen.height() - 112.).min(screen.width() - 86.);
+        let dest = if view.gallery {
+            Rect::from_center_size(screen.center(), Vec2::splat(side))
+        } else {
+            rect(src.right() + src.width() * 0.32, src.top(), side, side)
+        }.clamp_inside(screen.shrink2(vec2(42., 56.)));
+        let layer = ctx.layer(Id::new("artwork-view"), Order::Popup);
+        let mut ui = Ui::new(ctx, layer, Id::new("photo"), screen);
+        ui.painter().fill(screen, 0., Color::black(0.31 * t));
+        let area = self.preview_picture(&mut ui, &view, dest, t);
+        let dismiss = ui.interact(ui.make_id("dismiss"), screen, Sense::Click);
+        let button = Rect::from_center_size(area.max - vec2(0., area.height()), Vec2::splat(32.));
+        ui.opacity = t;
+        ui.painter().fill(button, Corner::Capsule, Color::black(0.82));
+        let close = icon(&mut ui, "close", button, Icon::Close, tr("Close artwork"), false);
+        if view.closing.is_none() && (close || dismiss.clicked() || ui.ctx.input.take_key(Key::Escape) || ui.ctx.input.take_back()) {
+            view.closing = Some((now, t));
+            ui.ctx.set_focus(None);
+            ui.ctx.request_repaint();
+        }
+        self.v.enlarged_art = Some(view);
+    }
+
     /// Cover, name, facts and actions within the height of the cover.
     fn head(&mut self, ui: &mut Ui, h: &Head, order: Option<&[usize]>) {
         if css::spotify() {
@@ -716,114 +789,6 @@ impl Desk {
                 self.change(ui.ctx, Change::Save(item, !saved))
             }
             x += if follow { follow_w + 16. } else if words { save_w + 8. } else { step };
-        }
-        if let Some(uri) = h.download {
-            let uri = canonical_uri(uri);
-            let state = match self.download.as_ref().filter(|d| d.uri == uri) {
-                Some(d) => DownloadButton::Active {
-                    done: d.done,
-                    total: d.total,
-                    canceling: d.canceling,
-                },
-                None if self.is_downloaded(&uri) => DownloadButton::Done,
-                None => DownloadButton::Idle,
-            };
-            let (label, symbol, on, kind) = match state {
-                DownloadButton::Active { done, total, canceling } => {
-                    let label = if canceling {
-                        tr("Canceling…").to_string()
-                    } else if total > 0 {
-                        tf(
-                            "Downloading {done} of {total}",
-                            &[("done", &done.to_string()), ("total", &total.to_string())],
-                        )
-                    } else {
-                        tr("Downloading…").to_string()
-                    };
-                    (label, if canceling { Icon::Check } else { Icon::Close }, canceling, 1u8)
-                }
-                DownloadButton::Done => (tr("Downloaded").to_string(), if flat { Icon::DownloadCircle } else { Icon::Check }, true, 2),
-                DownloadButton::Idle => (tr("Download").to_string(), if flat { Icon::DownloadCircle } else { Icon::Download }, false, 0),
-            };
-            let pill_w = ui.ctx.measure(&label, 14., Weight::Semibold).x + 51.;
-            let words = !flat && a.width() >= x + pill_w + 48.;
-            let icon_only = !words && a.width() >= x + 44. + 40. + 4.;
-            if words || icon_only {
-                let w = if words { pill_w.max(96.) } else { side };
-                let pressed = if flat {
-                    download_button(ui, "download", mid(x, side, side), state)
-                } else if words {
-                    pill(ui, "download", mid(x, w, 36.), &label, Some(symbol), on)
-                } else {
-                    icon(ui, "download", mid(x, side, side), symbol, &label, on)
-                };
-                if pressed {
-                    match kind {
-                        1 => self.cancel_download(ui.ctx, &uri),
-                        2 => self.remove_download(ui.ctx, &uri),
-                        _ => self.start_download(ui.ctx, &uri),
-                    }
-                }
-                x += if flat { step } else { w + 8. };
-            }
-        }
-        if let Some(src) = h.export_album {
-            let active = self
-                .v
-                .export
-                .as_ref()
-                .filter(|e| e.source == src)
-                .map(|e| (e.done, e.total, e.canceling));
-            let state = match active {
-                Some((done, total, canceling)) => DownloadButton::Active {
-                    done,
-                    total,
-                    canceling,
-                },
-                None => DownloadButton::Idle,
-            };
-            let (label, symbol, on, kind) = match active {
-                Some((done, total, canceling)) => {
-                    let label = if canceling {
-                        tr("Canceling…").to_string()
-                    } else if total > 0 {
-                        tf(
-                            "Downloading {done} of {total}",
-                            &[("done", &done.to_string()), ("total", &total.to_string())],
-                        )
-                    } else {
-                        tr("Downloading…").to_string()
-                    };
-                    (label, if canceling { Icon::Check } else { Icon::Close }, canceling, 1u8)
-                }
-                None => (
-                    tr("Download").to_string(),
-                    if flat { Icon::DownloadCircle } else { Icon::Download },
-                    false,
-                    0u8,
-                ),
-            };
-            let pill_w = ui.ctx.measure(&label, 14., Weight::Semibold).x + 51.;
-            let words = !flat && a.width() >= x + pill_w + 48.;
-            let icon_only = !words && a.width() >= x + 44. + 40. + 4.;
-            if words || icon_only {
-                let w = if words { pill_w.max(96.) } else { side };
-                let pressed = if flat {
-                    download_button(ui, "export-album", mid(x, side, side), state)
-                } else if words {
-                    pill(ui, "export-album", mid(x, w, 36.), &label, Some(symbol), on)
-                } else {
-                    icon(ui, "export-album", mid(x, side, side), symbol, &label, on)
-                };
-                if pressed {
-                    if kind == 1 {
-                        self.cancel_export(ui.ctx);
-                    } else {
-                        self.start_export(ui.ctx, h.rows.tracks.to_vec(), src.into(), None);
-                    }
-                }
-                x += if flat { step } else { w + 8. };
-            }
         }
         if icon(ui, "more", mid(x, side, side), Icon::Ellipsis, tr("More options"), false) {
             self.popup(ui.ctx, Menu::Details(uri.into(), name.into(), h.own))

@@ -487,6 +487,9 @@ impl Desk {
                         self.cover_plain(ui, img_area, &images[m.gallery], Icon::User);
                     }
                     ui.clip = saved;
+                    if !closing {
+                        self.artwork_button(ui, img_area, &images[m.gallery], false, true);
+                    }
                 } else {
                     spinner(ui, img_area.center(), t);
                     ui.clip = full;

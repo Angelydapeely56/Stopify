@@ -796,40 +796,50 @@ impl Desk {
     }
     /// The part of Settings about extensions.
     pub fn extension_settings(&mut self, ui: &mut Ui) {
-        library::group(ui, tr("Extensions"));
-        para(ui, tr("Small programs that add features, much like those of Spicetify. They can see what you play and control the player, so only turn on those you trust."));
-        let mut switch = None;
-        for f in &self.extensions.list {
-            let on = self.extra.extensions.iter().find(|e| e.file == f.file);
-            if self.keyed_switch(ui, &f.file, &f.meta.name, on.is_some()) {
-                switch = Some((f.file.clone(), on.is_none()))
-            }
-            let mut about: Vec<String> = Vec::new();
-            about.extend((!f.meta.description.is_empty()).then(|| f.meta.description.clone()));
-            let by: Vec<&str> = [f.meta.version.as_str(), f.meta.author.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
-            about.push(if f.bundled { tr("Comes with the app").to_owned() } else { std::iter::once(f.file.as_str()).chain(by).collect::<Vec<_>>().join(" • ") });
-            if f.meta.network {
-                about.push(if on.is_some_and(|e| !e.network) { tr("Now asks for the internet. Turn it off and on again to allow that.") } else { tr("Can use the internet") }.to_owned())
-            }
-            para(ui, &about.join("\n"));
-            if let Some(error) = on.and_then(|_| self.extensions.error(&f.file)) {
-                note(ui, &ellipsize(&short_error(error, &f.file), 300), PINK)
-            }
-        }
-        if let Some((file, on)) = switch {
-            self.enable_extension(&file, on)
-        }
-        para(ui, tr("To add one, drop its .js file on this window or put it in the folder."));
-        ui.horizontal(|ui| {
-            if action(ui, tr("Open extensions folder"), Icon::Folder, false) {
-                let dir = folder();
-                let _ = std::fs::create_dir_all(&dir);
-                let guide = dir.join("README.md");
-                // A newer version of the app can do more.
-                let _ = std::fs::write(&guide, README);
-                css::open_folder(&guide)
-            }
-        });
+        self.settings_card(
+            ui,
+            "extensions",
+            tr("Extensions"),
+            tr("Optional JavaScript add-ons for the player"),
+            |this, ui| {
+                settings::setting_hint(
+                    ui,
+                    tr("Small programs that add features, much like those of Spicetify. They can see what you play and control the player, so only turn on those you trust."),
+                );
+                let mut switch = None;
+                for f in &this.extensions.list {
+                    let on = this.extra.extensions.iter().find(|e| e.file == f.file);
+                    if this.keyed_switch(ui, &f.file, &f.meta.name, on.is_some()) {
+                        switch = Some((f.file.clone(), on.is_none()))
+                    }
+                    let mut about: Vec<String> = Vec::new();
+                    about.extend((!f.meta.description.is_empty()).then(|| f.meta.description.clone()));
+                    let by: Vec<&str> = [f.meta.version.as_str(), f.meta.author.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+                    about.push(if f.bundled { tr("Comes with the app").to_owned() } else { std::iter::once(f.file.as_str()).chain(by).collect::<Vec<_>>().join(" • ") });
+                    if f.meta.network {
+                        about.push(if on.is_some_and(|e| !e.network) { tr("Now asks for the internet. Turn it off and on again to allow that.") } else { tr("Can use the internet") }.to_owned())
+                    }
+                    settings::setting_hint(ui, &about.join("\n"));
+                    if let Some(error) = on.and_then(|_| this.extensions.error(&f.file)) {
+                        note(ui, &ellipsize(&short_error(error, &f.file), 300), PINK)
+                    }
+                }
+                if let Some((file, on)) = switch {
+                    this.enable_extension(&file, on)
+                }
+                settings::setting_hint(ui, tr("To add one, drop its .js file on this window or put it in the folder."));
+                ui.horizontal(|ui| {
+                    if action(ui, tr("Open extensions folder"), Icon::Folder, false) {
+                        let dir = folder();
+                        let _ = std::fs::create_dir_all(&dir);
+                        let guide = dir.join("README.md");
+                        // A newer version of the app can do more.
+                        let _ = std::fs::write(&guide, README);
+                        css::open_folder(&guide)
+                    }
+                });
+            },
+        );
     }
 }
 /// What went wrong and where in the file of the extension. The lines of `api.js` help nobody.

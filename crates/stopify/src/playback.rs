@@ -2,6 +2,36 @@ use super::*;
 use menus::Menu;
 use stopify_player::{UpcomingItem, UpcomingSource};
 use std::hash::{Hash, Hasher};
+pub const COMPACT_BAR: f32 = 740.;
+
+impl BarTool {
+    fn info(self) -> (Icon, &'static str, Option<Pane>) {
+        use BarTool::*;
+        match self {
+            Lyrics => (Icon::Lyrics, "Lyrics", Some(Pane::Lyrics)),
+            Queue => (Icon::MusicQueue, "Queue", Some(Pane::Queue)),
+            Details => (Icon::TrackDetails, "Song details", Some(Pane::Details)),
+            Devices => (Icon::Connect, "Devices", Some(Pane::Connect)),
+            Output => (Icon::Volume, "Audio output", Some(Pane::AudioOutput)),
+            Mini => (Icon::ArrowsIn, "Mini player", None),
+            Full => (Icon::ArrowsOut, "Full screen", None),
+            Song => (Icon::Music, "Song options", None),
+            Canvas => (Icon::Photo, "Canvas video", None),
+            Shuffle => (Icon::Shuffle, "Shuffle", None),
+            Repeat => (Icon::Repeat, "Repeat", None),
+            Like => (Icon::Heart, "Liked", None),
+        }
+    }
+
+    fn drag(self, ctx: &mut Context, id: Id) {
+        if ctx.input.down && ctx.is_active(id) && ctx.dragged_id().is_none()
+            && ctx.input.pointer.is_some_and(|p| (p - ctx.input.press_origin).length() > 5.)
+        {
+            ctx.start_drag(id, Box::new(self), Vec2::splat(16.), Vec2::splat(32.));
+        }
+    }
+}
+
 struct QueueEntry {
     snapshot: usize,
     key: String,
@@ -531,7 +561,7 @@ impl Desk {
             let quality_w = format_line
                 .as_ref()
                 .map_or(0., |line| ui.ctx.measure(line, size * 0.74, Weight::Medium).x);
-            title.max(artists + if t.explicit { 24. } else { 0. }).max(quality_w).ceil()
+            title.max(artists + if t.explicit { EXPLICIT_BADGE_ADVANCE } else { 0. }).max(quality_w).ceil()
         };
         let can_like = !local_files::is_local_uri(&t.uri) && t.narration.is_none();
         let show_heart;
@@ -565,8 +595,8 @@ impl Desk {
                 ui.opacity = base * alpha;
                 text(ui, top.translate(by), name(s), size, Weight::Semibold, WHITE);
                 let low = if s.explicit {
-                    explicit_badge(ui, sub(low.translate(by), 0., 0., 17., low.height()));
-                    sub(low, 24., 0., (low.width() - 24.).max(0.), low.height())
+                    let e = explicit_badge(ui, sub(low.translate(by), 0., 0., 14., low.height()));
+                    sub(low, e, 0., (low.width() - e).max(0.), low.height())
                 } else {
                     low
                 };
@@ -604,8 +634,8 @@ impl Desk {
             self.expand_player()
         }
         let low = if t.explicit {
-            explicit_badge(ui, sub(low, 0., 0., 17., low.height()));
-            sub(low, 24., 0., (low.width() - 24.).max(0.), low.height())
+            let e = explicit_badge(ui, sub(low, 0., 0., 14., low.height()));
+            sub(low, e, 0., (low.width() - e).max(0.), low.height())
         } else {
             low
         };
@@ -683,49 +713,126 @@ impl Desk {
             self.song_menu(ui.ctx)
         }
         if small {
-            let right = w - 44.;
-            let mid = right - 62.;
-            let room = mid - 57. - 8. - 74.;
-            self.track_line(ui, sub(a, 74., 14., room, 48.), 14.5);
+            let volume = (w * 0.26).clamp(108., 156.);
+            let mid = w - volume - 74.;
+            self.track_line(ui, sub(a, 74., 12., mid - 138., 48.), 14.5);
             self.steps(ui, vec2(a.left() + mid, a.top() + 34.));
-            self.more_button(ui, sub(a, right, 17., 34., 34.), false);
+            self.volume(ui, sub(a, w - volume - 10., 17., volume, 34.));
             if !speaking {
-                self.progress(ui, sub(a, 10., 64., w - 20., 32.));
+                self.progress(ui, sub(a, 10., 63., w - 164., 32.));
             }
+            self.bar_buttons(ui, a, 62.);
             return;
         }
-        let panes = w >= 620.;
-        let mid_w = (w * 0.36).clamp(220., 368.);
-        // Keep room for at least a short track line, then centre the transport.
-        // When the full tool row would squeeze it, let the transport give way
-        // just enough instead of jumping to a breakpoint.
-        let track_min = 150.;
-        let needed = 74. + track_min + 12. + mid_w * 0.5;
-        let volume_fits = needed <= w - 260. - 12. - mid_w * 0.5;
-        // Preserve the full drag range on wider layouts and reserve the percentage at all widths.
-        let extra = (w - 260. - 12. - mid_w * 0.5 - needed).clamp(0., 36.);
-        let tools = if volume_fits { 260. + extra } else if panes { 124. } else { 52. };
-        let limit = w - tools - 12. - mid_w * 0.5;
-        let mid = (w * 0.5).clamp(needed, limit.max(needed));
-        let room = (mid - mid_w * 0.5 - 12. - 74.).max(0.);
-        self.track_line(ui, sub(a, 74., 17., room, 48.), 14.5);
+        let (mid, mid_w) = self.bar_center(ui, a, 21., 368.);
+        self.track_line(ui, sub(a, 74., 17., mid - mid_w * 0.5 - 86., 48.), 14.5);
         self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.82);
         if !speaking {
             self.progress(ui, sub(a, mid - mid_w * 0.5, 43., mid_w, 32.));
         }
-        let x = w - 122.;
-        if volume_fits {
-            self.volume(ui, sub(a, x - 138. - extra, 21., 126. + extra, 34.))
+    }
+
+    /// Keep a usable slider and the four buttons, shortening the timeline first.
+    pub fn bar_center(&mut self, ui: &mut Ui, a: Rect, y: f32, cap: f32) -> (f32, f32) {
+        let w = a.width();
+        let volume = (108. + (w - COMPACT_BAR) * 0.22).clamp(108., 162.);
+        let x = w - 152. - volume;
+        self.volume(ui, sub(a, x, y, volume, 34.));
+        self.bar_buttons(ui, a, y);
+        let width = (w * 0.4).min(cap).min(x - 246.).max(212.);
+        ((w * 0.5).min(x - 8. - width * 0.5), width)
+    }
+
+    fn tool_enabled(&self, tool: BarTool) -> bool {
+        match tool {
+            BarTool::Shuffle | BarTool::Repeat => self.audio.context_uri != stopify_core::dj::URI,
+            BarTool::Like => self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none() && !local_files::is_local_uri(&t.uri)),
+            BarTool::Mini => self.can_mini_player(),
+            BarTool::Song => self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none()),
+            BarTool::Canvas => self.movie.available == Some(true),
+            _ => true,
         }
-        if panes {
-            for (n, i, label, pane) in [(0., Icon::Lyrics, "Lyrics", Pane::Lyrics), (1., Icon::MusicQueue, "Queue", Pane::Queue)] {
-                if icon(ui, label, sub(a, x + n * 36., 20., 36., 36.), i, tr(label), self.v.pane == pane) {
-                    self.flip(pane)
-                }
+    }
+
+    fn tool_label(&self, tool: BarTool) -> (Icon, &'static str) {
+        match tool {
+            BarTool::Full if self.v.fullscreen => (Icon::ArrowsOut, "Leave full screen"),
+            BarTool::Repeat if self.audio.repeat == RepeatMode::Track => (Icon::RepeatOne, "Repeat this song"),
+            _ => {
+                let (glyph, name, _) = tool.info();
+                (glyph, name)
             }
         }
-        self.more_button(ui, sub(a, x + 72., 20., 36., 36.), volume_fits)
     }
+
+    fn tool_active(&self, tool: BarTool) -> bool {
+        match tool {
+            BarTool::Shuffle => self.audio.shuffle,
+            BarTool::Repeat => self.audio.repeat != RepeatMode::Off,
+            BarTool::Like => self.audio.now_playing.as_ref().is_some_and(|t| self.saved(&t.uri)),
+            BarTool::Canvas => self.extra.canvas,
+            BarTool::Full => self.v.fullscreen,
+            _ => tool.info().2 == Some(self.v.pane),
+        }
+    }
+
+    fn run_tool(&mut self, ctx: &mut Context, tool: BarTool) {
+        if let Some(pane) = tool.info().2 {
+            if self.editing_mix() {
+                self.request_mix_action(mixer::MixAction::Panel(pane), ctx);
+            } else {
+                self.flip(pane);
+            }
+        } else {
+            match tool {
+                BarTool::Full if self.editing_mix() => self.request_mix_action(mixer::MixAction::FullScreen, ctx),
+                BarTool::Full => self.full_screen(),
+                BarTool::Shuffle => self.toggle_shuffle_active(),
+                BarTool::Repeat => self.cycle_repeat_active(),
+                BarTool::Like => {
+                    if let Some(t) = self.audio.clone().now_playing.as_ref() {
+                        self.like(ctx, t);
+                    }
+                }
+                BarTool::Song => self.song_menu(ctx),
+                BarTool::Mini => self.v.mini_requested = true,
+                BarTool::Canvas => {
+                    self.extra.canvas ^= true;
+                    self.save();
+                }
+                _ => (),
+            }
+        }
+    }
+
+    fn bar_buttons(&mut self, ui: &mut Ui, a: Rect, y: f32) {
+        let x = a.width() - 146.;
+        for (slot, tool) in self.extra.bar_tools.0.into_iter().enumerate() {
+            let b = sub(a, x + slot as f32 * 34., y, 34., 34.);
+            let (glyph, label) = self.tool_label(tool);
+            let key = ("bar-tool", slot);
+            let id = ui.make_id(key);
+            let enabled = self.tool_enabled(tool);
+            let opacity = ui.opacity;
+            if !enabled { ui.opacity *= 0.45; }
+            let clicked = icon(ui, key, b, glyph, tr(label), self.tool_active(tool));
+            ui.opacity = opacity;
+            tool.drag(ui.ctx, id);
+            if ui.ctx.dragged::<BarTool>().is_some() {
+                let over = ui.ctx.drag_over::<BarTool>(b);
+                ui.painter().fill(b, 10., accent_color().fade(if over { 0.5 } else { 0.16 }));
+                if let Some(new) = ui.ctx.take_drop::<BarTool>(b) {
+                    self.extra.bar_tools.place(slot, new);
+                    ui.ctx.set_popup(Self::more_id(), false);
+                    self.save();
+                }
+            } else if clicked && enabled {
+                self.run_tool(ui.ctx, tool);
+            }
+        }
+        self.more_button(ui, sub(a, x + 102., y, 34., 34.))
+    }
+
     fn steps(&mut self, ui: &mut Ui, mid: Vec2) {
         let busy = self.audio.audio_loading || self.v.pending_play.is_some();
         if icon(ui, "prev", Rect::from_center_size(mid - vec2(40., 0.), vec2(34., 34.)), Icon::Backward, tr("Previous"), false) {
@@ -771,9 +878,8 @@ impl Desk {
     pub fn more_id() -> Id {
         Id::new("player-menu")
     }
-    pub fn more_button(&mut self, ui: &mut Ui, a: Rect, volume: bool) {
+    pub fn more_button(&mut self, ui: &mut Ui, a: Rect) {
         self.v.more = a;
-        self.v.more_has_volume = volume;
         let on = ui.ctx.popup_open(Self::more_id());
         if icon(ui, "more", a, Icon::Ellipsis, tr("More controls"), on) {
             ui.ctx.toggle_popup(Self::more_id())
@@ -782,54 +888,37 @@ impl Desk {
     /// The rare controls, and in a player of this `width` also what its bar has no room for.
     pub fn more_menu(&mut self, ctx: &mut Context, width: f32) {
         let id = Self::more_id();
-        let (mut close, mut song) = (false, false);
-        let volume = self.v.more_has_volume;
-        rust_glass::widgets::popup::popup(ctx, id, self.v.more, 232., |ui| {
-            if !volume {
-                let a = row(ui, 40.);
-                self.volume(ui, sub(a, 6., 3., a.width() - 16., 34.))
+        let mut selected = None;
+        let mut close = false;
+        let expanded = self.v.expanded;
+        // The toolkit aligns the bottom of a popup with its anchor. Leave
+        // the whole row visible so drops cannot also activate a menu item.
+        let anchor = self.v.more.translate(vec2(0., -42.));
+        let interactive = ctx.popup_open(id);
+        rust_glass::widgets::popup::popup(ctx, id, anchor, 254., |ui| {
+            ui.enabled &= interactive;
+            if !expanded {
+                let hint = row(ui, 24.);
+                center(ui, hint, tr("Drag onto a player button"), 12., Weight::Medium, MUTED);
             }
-            let audio = self.audio.clone();
-            if width < 560. && audio.context_uri != stopify_core::dj::URI {
-                if ui.add(MenuItem::new(tr("Shuffle")).icon(Icon::Shuffle).checked(audio.shuffle)).clicked() {
-                    self.toggle_shuffle_active()
+            use BarTool::*;
+            for tool in [Shuffle, Repeat, Like, Song, Lyrics, Queue, Details, Devices, Output, Canvas, Mini, Full] {
+                if width >= COMPACT_BAR && matches!(tool, Shuffle | Repeat | Like) {
+                    continue;
                 }
-                let (i, label) = if audio.repeat == RepeatMode::Track { (Icon::RepeatOne, tr("Repeat this song")) } else { (Icon::Repeat, tr("Repeat")) };
-                if ui.add(MenuItem::new(label).icon(i).checked(audio.repeat != RepeatMode::Off)).clicked() {
-                    self.cycle_repeat_active()
+                if (!expanded && self.extra.bar_tools.0.contains(&tool)) || !self.tool_enabled(tool) {
+                    continue;
                 }
-            }
-            if let Some(t) = audio.now_playing.as_ref().filter(|t| width < 560. && t.narration.is_none() && !local_files::is_local_uri(&t.uri)) {
-                if ui.add(MenuItem::new(tr("Liked")).icon(Icon::Heart).checked(self.saved(&t.uri))).clicked() {
-                    self.like(ui.ctx, t)
+                let (glyph, label) = self.tool_label(tool);
+                let mut item = MenuItem::new(tr(label)).icon(glyph).checked(self.tool_active(tool));
+                if tool == Full { item = item.shortcut("F11"); }
+                if tool == Mini { item = item.shortcut("Ctrl+Shift+M"); }
+                let r = ui.add(item);
+                if !expanded { tool.drag(ui.ctx, r.id); }
+                if interactive && r.clicked() && ui.ctx.dragged::<BarTool>().is_none() {
+                    selected = Some(tool);
+                    close = !matches!(tool, Shuffle | Repeat | Like | Canvas);
                 }
-            }
-            if audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none()) && ui.add(MenuItem::new(tr("Song options")).icon(Icon::Music)).clicked() {
-                (close, song) = (true, true)
-            }
-            if width < 620. {
-                for (i, label, pane) in [(Icon::Lyrics, "Lyrics", Pane::Lyrics), (Icon::MusicQueue, "Queue", Pane::Queue)] {
-                    if ui.add(MenuItem::new(tr(label)).icon(i).checked(self.v.pane == pane)).clicked() {
-                        self.flip(pane);
-                        close = true
-                    }
-                }
-            }
-            for (i, label, pane) in [(Icon::TrackDetails, "Song details", Pane::Details), (Icon::Connect, "Devices", Pane::Connect), (Icon::Volume, "Audio output", Pane::AudioOutput)] {
-                if ui.add(MenuItem::new(tr(label)).icon(i).checked(self.v.pane == pane)).clicked() {
-                    self.flip(pane);
-                    close = true
-                }
-            }
-            if self.movie.available == Some(true) && ui.add(MenuItem::new(tr("Canvas video")).icon(Icon::Photo).checked(self.extra.canvas)).clicked() {
-                self.extra.canvas ^= true;
-                self.save()
-            }
-            if self.can_mini_player()
-                && ui.add(MenuItem::new(tr("Mini player")).icon(Icon::ArrowsIn).shortcut("Ctrl+Shift+M")).clicked()
-            {
-                self.v.mini_requested = true;
-                close = true
             }
             // This menu does not scroll, and small windows have room for ten.
             for b in self.extensions.buttons().into_iter().take(10) {
@@ -844,17 +933,18 @@ impl Desk {
                 }
                 (ui.enabled, ui.opacity) = (enabled, opacity)
             }
-            let label = if self.v.fullscreen { tr("Leave full screen") } else { tr("Full screen") };
-            if ui.add(MenuItem::new(label).icon(Icon::ArrowsOut).shortcut("F11")).clicked() {
-                self.full_screen();
-                close = true
-            }
         });
         if close {
-            ctx.set_popup(id, false)
+            ctx.set_popup(id, false);
         }
-        if song {
-            self.song_menu(ctx)
+        if let Some(tool) = selected {
+            self.run_tool(ctx, tool);
+        }
+        if let (Some(tool), Some(b)) = (ctx.dragged::<BarTool>(), ctx.drag_rect()) {
+            let layer = ctx.layer(id.with("drag"), Order::Tooltip);
+            let mut p = ctx.painter(layer, Rect::EVERYTHING);
+            p.fill(b, 12., accent_color());
+            p.icon(b.center(), 20., tool.info().0, WHITE);
         }
     }
     pub fn full_screen(&mut self) {
@@ -989,7 +1079,7 @@ impl Desk {
                 WHITE,
             );
             let artist_x = if t.explicit {
-                54. + explicit_badge(ui, sub(b, 54., 25., 17., 18.))
+                54. + explicit_badge(ui, sub(b, 54., 25., 14., 18.))
             } else {
                 54.
             };
