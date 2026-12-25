@@ -379,10 +379,13 @@ impl Desk {
         let a = row(ui, 34.);
         self.v.settings_find.mark(ui, a, tr("Theme"));
         text(ui, a, tr("Theme"), 15., Weight::Semibold, WHITE);
-        let a = row(ui, themes::cards_height(ui.available_width()));
-        if let Some(id) = themes::cards(ui, a, &self.extra.theme) {
-            self.set_theme(ui.ctx, id)
-        }
+        let current = if self.extra.theme == "custom" {
+            tr("Custom theme")
+        } else {
+            themes::find(&self.extra.theme).map_or(tr("Default"), |t| t.name)
+        };
+        right(ui, a, current, 14., Weight::Medium, MUTED);
+        self.theme_settings(ui);
         ui.space(6.);
         self.zoom_level(ui);
         // The bar of the other version always reaches over the whole window.
@@ -697,47 +700,35 @@ impl Desk {
             &[("version", updater::CURRENT_VERSION)],
         );
         para(ui, &about);
-        para(ui, tr("PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0."));
         let u = row(ui, 42.);
         text(ui, sub(u, 0., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
         if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
             self.v.copy_debug_info = true
         }
         para(ui, tr("For bug reports: this build, your system and how playback does. No account, file or song names."));
-        if updater::UPDATES {
-            let u = row(ui, 42.);
-            let checking = self.updater.checking();
-            let spinning = checking && !self.extra.reduce;
-            if spinning {
-                sized_spinner(ui, u.min + vec2(10., 21.), 0.9, 8.);
-            }
-            let x = if spinning { 26. } else { 0. };
-            text(
-                ui,
-                sub(u, x, 0., u.width() - 180. - x, 42.),
-                &self.updater.summary(),
-                14.,
-                Weight::Medium,
-                MUTED,
-            );
-            if pill(
-                ui,
-                "check-update",
-                sub(u, u.width() - 176., 2., 176., 38.),
-                tr("Check for updates"),
-                Some(Icon::Download),
-                false,
-            ) && !checking
-            {
-                self.updater.check_now();
-            }
-        }
-        #[cfg(windows)]
-        crate::setup::portable_action(ui, &mut self.setup_child);
+        para(ui, tr("PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0."));
         ui.hyperlink(
-            tr("View license"),
+            tr("View PlayPlay license"),
             "https://creativecommons.org/licenses/by-nc-sa/4.0/",
         );
+        #[cfg(windows)]
+        crate::setup::portable_action(ui, &mut self.setup_child);
+        self.settings_group(ui, tr("Updates"));
+        let checking = self.updater.checking();
+        let a = row(ui, 36.);
+        let offset = if checking && !self.extra.reduce {
+            sized_spinner(ui, a.min + vec2(10., 18.), 0.9, 8.);
+            26.
+        } else { 0. };
+        text(ui, sub(a, offset, 0., a.width() - offset, 36.), &self.updater.summary(), 14., Weight::Medium, MUTED);
+        let b = row(ui, 40.);
+        self.v.settings_find.mark(ui, b, tr("Check for updates"));
+        if ui.add_enabled(!checking, |ui| {
+            pill(ui, "check-update", sub(b, 0., 0., b.width().min(214.), 40.), tr("Check for updates"), Some(Icon::Download), false)
+        }) {
+            self.updater.check_now();
+            ui.ctx.request_repaint();
+        }
     }
     fn crossfade_length(&mut self, ui: &mut Ui) {
         let b = self.setting(ui, tr("Crossfade length"));

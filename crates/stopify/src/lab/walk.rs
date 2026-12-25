@@ -2434,3 +2434,62 @@ async fn enlarge_artwork() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn theme_editor_and_updates() {
+    for (skin, tag, size) in [(Skin::Glass, "glass", NORMAL), (Skin::Spotify, "flat", SMALL)] {
+        let mut w = Walk::new(size).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        w.go(Route::Settings).await;
+        w.scroll_to("Dracula", 170.).await;
+        w.save(&format!("themes-{tag}"));
+        assert!(w.node_anywhere("Tokyo Night").is_none());
+        w.click("See more");
+        w.wait().await;
+        assert!(w.node_anywhere("Tokyo Night").is_some());
+        w.scroll_to("See less", 210.).await;
+        w.click("See less");
+        w.wait().await;
+        w.scroll_to("Custom theme", 190.).await;
+        w.click("Custom theme");
+        w.wait().await;
+        assert_eq!(w.desk().extra.theme, "custom");
+        w.scroll_to("Gradient top", 230.).await;
+        w.save(&format!("custom-colors-{tag}"));
+        let path = w.out.join(format!("colors-{tag}.json"));
+        w.desk().v.test_interface = Some(path.clone());
+        let original = w.desk().extra.custom_colors;
+        let swatch = w.find("Gradient top").unwrap();
+        w.press(swatch);
+        w.wait().await;
+        w.save(&format!("colors-popup-{tag}"));
+        w.press(swatch + vec2(-60., 55.));
+        w.wait().await;
+        assert_ne!(original, w.desk().extra.custom_colors);
+        w.tap(Key::Escape);
+        w.wait().await;
+        let saved: Extras = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.theme, "custom");
+        assert_eq!(saved.custom_colors, w.desk().extra.custom_colors);
+        w.scroll_to("Reset colors", 230.).await;
+        w.click("Reset colors");
+        w.wait().await;
+        assert_eq!(original, w.desk().extra.custom_colors);
+        w.scroll_to("Check for updates", 290.).await;
+        w.desk().updater.simulated_update = Some(false);
+        w.click("Check for updates");
+        w.wait().await;
+        assert_eq!(w.desk().updater.summary(), "No new updates");
+        w.save(&format!("updates-{tag}"));
+        w.desk().updater.simulated_update = Some(true);
+        w.click("Check for updates");
+        w.wait().await;
+        assert!(w.find("Update Now").is_some());
+        w.save(&format!("offer-{tag}"));
+        w.click("Not Now");
+        w.wait().await;
+        assert!(!w.desk().updater.visible());
+    }
+}

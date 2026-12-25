@@ -113,6 +113,7 @@ thread_local! {
     /// What the listener's own file says, without the colors of the version below it.
     static OWN: Cell<CustomTheme> = Cell::new(CustomTheme::default());
     static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
+    static CUSTOM: Cell<Option<crate::themes::Palette>> = const { Cell::new(None) };
     static PRESET: Cell<Option<&'static Preset>> = const { Cell::new(None) };
     /// Colors set by extensions.
     static ADDED: Cell<CustomTheme> = Cell::new(CustomTheme::default());
@@ -125,7 +126,9 @@ pub fn active() -> CustomTheme {
 pub fn set_active(theme: CustomTheme) {
     OWN.set(theme);
     let mut theme = ADDED.get().over(theme);
-    if let Some(preset) = PRESET.get() {
+    if let Some(colors) = CUSTOM.get() {
+        theme = theme.over(colors.theme(SKIN.get()))
+    } else if let Some(preset) = PRESET.get() {
         theme = theme.over(preset.colors(SKIN.get()))
     }
     if spotify() {
@@ -146,9 +149,11 @@ pub fn set_skin(skin: Skin) {
 }
 
 /// Puts one of [`crate::themes::PRESETS`] below the listener's own colors. An unknown id takes it away.
-pub fn set_preset(id: &str) {
+pub fn set_preset(id: &str, palette: crate::themes::Palette) {
+    let custom = (id == "custom").then_some(palette);
+    let changed = CUSTOM.replace(custom) != custom;
     let next = crate::themes::find(id);
-    if PRESET.replace(next).map(|p| p.id) != next.map(|p| p.id) {
+    if PRESET.replace(next).map(|p| p.id) != next.map(|p| p.id) || changed {
         set_active(OWN.get())
     }
 }

@@ -569,6 +569,7 @@ pub struct Extras {
     pub skin: Option<Skin>,
     /// Id of a theme in [`themes::PRESETS`]. Empty for the colors of the version itself.
     pub theme: String,
+    pub custom_colors: themes::Palette,
     /// The extensions that are on.
     pub extensions: Vec<extensions::Enabled>,
     pub last_volume: Option<f32>,
@@ -878,6 +879,8 @@ pub struct View {
     /// The button the player menu grows from, also used by the expanded player.
     pub more: Rect,
     pub settings_find: settings::Find,
+    pub all_themes: bool,
+    pub color_dirty: bool,
     pub enlarged_art: Option<ArtworkPreview>,
     pub local_filter: String,
     pub pane: Pane,

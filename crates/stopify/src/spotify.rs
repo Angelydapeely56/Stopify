@@ -240,6 +240,13 @@ impl Desk {
         let scrolled = self.v.page_scroll;
         // In the background, which is below the page whichever of the two was drawn first.
         let mut p = ctx.background();
+        if self.extra.theme == "custom" {
+            let theme = css::active();
+            let top = theme.bg_top.unwrap_or(panel_color());
+            let bottom = theme.bg_bottom.unwrap_or(panel_color());
+            p.gradient(a, 8., top.fade(shown), bottom.fade(shown), vec2(0.25, 1.));
+            return;
+        }
         p.fill(a, 8., panel_color().fade(shown));
         let inside = p.add_mask(a, 8., false, Feather::default());
         p.with_mask(inside, |p| {

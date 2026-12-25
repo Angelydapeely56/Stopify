@@ -317,7 +317,7 @@ impl Desk {
         let preview_input = self.v.enlarged_art.is_some().then(|| std::mem::take(&mut ctx.input));
         let show_news = self.begin(ctx);
         css::set_skin(self.extra.skin.unwrap_or_default());
-        css::set_preset(&self.extra.theme);
+        css::set_preset(&self.extra.theme, self.extra.custom_colors);
         self.look.apply(ctx);
         self.extra.graphics.apply(ctx, self.extra.eco, self.extra.reduce);
         css::apply_to_context(ctx, ACCENT);
@@ -326,7 +326,11 @@ impl Desk {
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
             self.spotify_layout(ctx)
         } else {
-            if self.extra.graphics == Graphics::Off {
+            if self.extra.theme == "custom" && self.extra.graphics == Graphics::Off {
+                let all = ctx.screen;
+                let theme = css::active();
+                ctx.background().gradient(all, 0., theme.bg_top.unwrap_or(Color::BLACK), theme.bg_bottom.unwrap_or(Color::BLACK), vec2(0.25, 1.));
+            } else if self.extra.graphics == Graphics::Off {
                 let all = ctx.screen;
                 ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::hex(0x141419)));
             } else {
@@ -338,6 +342,10 @@ impl Desk {
         if let Some(input) = preview_input {
             ctx.input = input;
             self.artwork_view(ctx);
+        }
+        if self.v.color_dirty && !ctx.input.down {
+            self.save();
+            self.v.color_dirty = false;
         }
         // Task Manager can terminate us without a shutdown event.
         let changed = !cfg!(test) && self.v.snapshot_ready && (self.prefs.volume != self.local.volume

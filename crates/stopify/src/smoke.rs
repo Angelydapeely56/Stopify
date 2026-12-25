@@ -34,6 +34,7 @@ fn login_screens() {
         stored_reduce: false,
         stored_skin: Some(Skin::Glass),
         stored_theme: String::new(),
+        stored_colors: Default::default(),
         mini: mini::MiniWindow::default(),
     };
     let save = |h: &Headless, name: &str| {

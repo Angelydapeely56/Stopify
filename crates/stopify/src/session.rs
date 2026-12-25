@@ -395,7 +395,6 @@ impl Desk {
         d.v.transition_at = -1.;
         d.v.entered = -1.;
         d.jobs.history();
-        d.updater.check(false);
         d
     }
     pub fn history_items(&self) -> Vec<RecentItem> {
