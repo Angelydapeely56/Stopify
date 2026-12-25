@@ -63,10 +63,7 @@ fn adopt(old: &Path, new: &Path) -> bool {
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let fixed = text.replace(&format!("{OLD}-cover:"), "stopify-cover:").replace(&from, &to);
         if fixed != text {
-            let tmp = path.with_extension("tmp");
-            if fs::write(&tmp, fixed).is_ok() {
-                let _ = fs::rename(tmp, path);
-            }
+            crate::util::replace_file(&path, fixed);
         }
     }
     true

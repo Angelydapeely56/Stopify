@@ -6,6 +6,14 @@ pub fn now_ms() -> u64 {
 }
 
 /// Percent-encodes everything but the unreserved characters of RFC 3986.
+/// Writes beside the file first, so a crash leaves the old one whole.
+pub fn replace_file(path: &std::path::Path, bytes: impl AsRef<[u8]>) {
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(tmp, path);
+    }
+}
+
 pub(crate) fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {

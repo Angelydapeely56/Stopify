@@ -183,11 +183,7 @@ impl Outbox {
         outbox
     }
     fn write(&self, name: &str, value: &impl Serialize) {
-        let path = self.dir.join(name);
-        let tmp = path.with_extension("tmp");
-        if fs::write(&tmp, serde_json::to_vec(value).unwrap_or_default()).is_ok() {
-            let _ = fs::rename(tmp, path);
-        }
+        stopify_core::util::replace_file(&self.dir.join(name), serde_json::to_vec(value).unwrap_or_default());
     }
     fn add(&mut self, report: PlayReport, user: String) {
         let sequence = self.saved.sequence;

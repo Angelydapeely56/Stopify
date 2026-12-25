@@ -624,10 +624,7 @@ impl Desk {
 
     fn write_interface(&self, path: &std::path::Path) {
         if let Ok(bytes) = serde_json::to_vec(&self.extra) {
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
+            stopify_core::util::replace_file(&path, bytes);
         }
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
@@ -649,10 +646,7 @@ impl Desk {
         self.extra.history.clear();
         if let Ok(b) = serde_json::to_vec(&self.extra) {
             let path = extras_path();
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, b).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
+            stopify_core::util::replace_file(&path, b);
         }
     }
     pub fn reload(&mut self, r: Route) {
