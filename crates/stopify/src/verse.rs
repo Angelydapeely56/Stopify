@@ -95,12 +95,37 @@ fn lyric_position(start_ms: u64, offset: i64) -> u64 {
     start_ms.saturating_add_signed(-offset)
 }
 
+/// Joins all non-empty lyric lines into clean plain text for copying, skipping instrumental markers.
+pub fn format_lyrics_text(l: &lyrics::Lyrics) -> String {
+    l.lines
+        .iter()
+        .map(|line| line.words.trim())
+        .filter(|w| !w.is_empty() && *w != "♪" && *w != "♫")
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn lyric_search_matches_unicode_and_respects_timing_adjustments() {
     assert!(matches_lyric("La VÍA", "vía"));
     assert!(!matches_lyric("La VÍA", "otra"));
     assert_eq!(lyric_position(250, 500), 0);
     assert_eq!(lyric_position(1000, -150), 1150);
+}
+
+#[test]
+fn format_lyrics_text_skips_blank_and_instrumental_lines() {
+    let l = lyrics::Lyrics {
+        sync_type: "LINE_SYNCED".into(),
+        lines: vec![
+            lyrics::LyricLine { words: "  First line  ".into(), ..Default::default() },
+            lyrics::LyricLine { words: "   ".into(), ..Default::default() },
+            lyrics::LyricLine { words: "♪".into(), ..Default::default() },
+            lyrics::LyricLine { words: "Second line".into(), ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(format_lyrics_text(&l), "First line\nSecond line");
 }
 
 impl Desk {
@@ -117,6 +142,13 @@ impl Desk {
                 search.open = true;
                 search.focus = true;
                 ui.ctx.request_repaint();
+            }
+            let full = format_lyrics_text(l);
+            if !full.is_empty()
+                && icon(ui, "copy-lyrics", sub(foot, 38., 0., 34., 36.), Icon::Copy, tr("Copy full lyrics"), false)
+            {
+                ui.ctx.copy_text(full);
+                ui.ctx.toast(Some(Icon::Check), tr("Copied lyrics"));
             }
             return false;
         }
@@ -141,6 +173,7 @@ impl Desk {
         let q = search.query.trim().to_lowercase();
         if q.is_empty() { return false; }
         let mut seek = None;
+        let mut copy_menu: Option<String> = None;
         ui.in_rect(("lyric-results", &song.uri), b, |ui| {
             if r.changed { set_scroll_offset(ui, "matches", Vec2::ZERO); }
             ScrollArea::new().id("matches").height(b.height()).show(ui, |ui| {
@@ -154,11 +187,14 @@ impl Desk {
                     let layout = ui.layout_text(&line.words, &style);
                     let a = row(ui, layout.size.y + 20.);
                     if !ui.clip.intersects(&a) { continue; }
+                    let (response, h) = hit(ui, ("match", i), a, &line.words);
+                    ui.painter().fill(a, 8., Color::white(h * 0.11));
                     if synced {
-                        let (response, h) = hit(ui, ("match", i), a, &line.words);
-                        ui.painter().fill(a, 8., Color::white(h * 0.11));
                         text(ui, sub(a, 8., 0., timestamp, a.height()), &format_ms(line.start_ms), 13., Weight::Medium, MUTED);
                         if response.clicked() { seek = Some(line.start_ms); }
+                    }
+                    if response.secondary_clicked {
+                        copy_menu = Some(line.words.clone());
                     }
                     let x = if l.is_rtl { a.right() - layout.size.x - 12. } else { a.left() + timestamp + 12. };
                     ui.painter().text(vec2(x, a.top() + 10.), &layout, WHITE);
@@ -172,6 +208,8 @@ impl Desk {
             ui.ctx.set_focus(None);
             self.seek_active(lyric_position(ms, self.extra.offset as i64));
             ui.ctx.request_repaint();
+        } else if let Some(line) = copy_menu {
+            self.popup(ui.ctx, menus::Menu::Lyric { line, full: format_lyrics_text(l) });
         }
         true
     }
@@ -355,6 +393,8 @@ impl Desk {
                     if response.clicked() && synced {
                         self.seek_active(lyric_position(line.from, self.extra.offset as i64));
                         ui.ctx.set(manual, 0.01f64)
+                    } else if response.secondary_clicked {
+                        self.popup(ui.ctx, menus::Menu::Lyric { line: words.clone(), full: format_lyrics_text(l) });
                     }
                     let Stack { main, base, ruby, latin, height } = Stack::new(ui, words, reading(i), show, &style);
                     let left = |x: &TextLayout| origin.x - x.size.x * if centered { 0.5 } else if l.is_rtl { 1. } else { 0. };
@@ -419,7 +459,7 @@ impl Desk {
             return;
         }
         if (furigana || latin) && !self.v.collection_tools.lyrics.open {
-            self.verse_foot(ui, rect(b.left() + 38., b.bottom() + 6., (width - 38.).max(1.), 26.), l, flat)
+            self.verse_foot(ui, rect(b.left() + 76., b.bottom() + 6., (width - 76.).max(1.), 26.), l, flat)
         }
     }
 }

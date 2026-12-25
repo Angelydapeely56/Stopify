@@ -666,6 +666,8 @@ pub struct Extras {
     pub library_sort: LibrarySort,
     /// Width the listener gave the library. 0 is the usual one.
     pub library_width: f32,
+    /// Width the listener gave the right side panel (Lyrics / Queue / Details). 0 is the usual one.
+    pub inspector_width: f32,
     /// Legacy zoom in tens of percentage points relative to 100%.
     pub zoom: i8,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -937,6 +939,9 @@ pub struct View {
     /// Where the edge of the library was drawn, and how far it is dragged, past limits too.
     pub library_edge: Rect,
     pub library_pull: f32,
+    /// Where the resize edge of the right side panel was drawn, and how far it is dragged.
+    pub inspector_edge: Rect,
+    pub inspector_pull: f32,
     /// Lists and texts that were asked to show everything.
     pub opened: HashSet<String>,
     /// Home categories stay in place while the next one loads.

@@ -11,6 +11,10 @@ pub struct MenuExit {
 #[derive(Clone)]
 pub enum Menu {
     ShuffleStyle,
+    Lyric {
+        line: String,
+        full: String,
+    },
     Create,
     Edit {
         uri: String,
@@ -85,6 +89,7 @@ impl Menu {
             Library(i) => format!("library:{}", i.uri),
             Details(u, ..) => format!("details:{u}"),
             ShuffleStyle => "shuffle-style".into(),
+            Lyric { .. } => "lyric".into(),
             Create => "create".into(),
             Edit { uri, folder, .. } => format!("edit:{uri}:{folder}"),
             Delete(u, _) => format!("delete:{u}"),
@@ -231,6 +236,10 @@ enum Do {
     Play(Route),
     Change(Change),
     Copy(String),
+    CopyText {
+        text: String,
+        toast: &'static str,
+    },
     Share(String),
     OpenUrl(String),
     Next(Menu),
@@ -374,6 +383,28 @@ impl Desk {
                         ShuffleMode::Fresh => tr("Less recent first"),
                     };
                     list.push(Entry::new(icon, label, Do::ShuffleMode(mode)).hint(hint));
+                }
+            }
+            Lyric { line, full } => {
+                if !line.trim().is_empty() {
+                    list.push(Entry::new(
+                        Icon::Copy,
+                        tr("Copy line"),
+                        Do::CopyText {
+                            text: line.trim().to_owned(),
+                            toast: "Copied line",
+                        },
+                    ));
+                }
+                if !full.is_empty() {
+                    list.push(Entry::new(
+                        Icon::Lyrics,
+                        tr("Copy full lyrics"),
+                        Do::CopyText {
+                            text: full.clone(),
+                            toast: "Copied lyrics",
+                        },
+                    ));
                 }
             }
             Create => {
@@ -1691,6 +1722,10 @@ impl Desk {
                 Do::Change(c) => self.change(ctx, c),
                 Do::Open(r) => self.go(r),
                 Do::Copy(u) => copy(ctx, &u),
+                Do::CopyText { text, toast } => {
+                    ctx.copy_text(text);
+                    ctx.toast(Some(Icon::Check), tr(toast));
+                }
                 Do::Share(u) => copy(ctx, &u),
                 Do::OpenUrl(u) => ctx
                     .host_commands

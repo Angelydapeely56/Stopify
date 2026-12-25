@@ -51,7 +51,16 @@ impl Desk {
         if pane_mode {
             self.v.last_pane = self.v.pane;
         }
-        let (edge, room) = self.fit_library(ctx, s.width() - 3. * gap - PAGE_MIN, pane_mode || mix_editor);
+        let inspector_room = (s.width() - RAIL - PAGE_MIN - 4. * gap).max(shell::INSPECTOR_MIN);
+        let can_resize_side = pane_mode && !mix_editor && !self.v.fullscreen && inspector_room > shell::INSPECTOR_MIN + 1.;
+        let inspector_r = can_resize_side.then(|| self.pull_inspector(ctx, sidebar::WIDTH, inspector_room));
+        let side_w = self.inspector_width(sidebar::WIDTH, inspector_room);
+        let (edge, room) = self.fit_library(
+            ctx,
+            s.width() - 3. * gap - PAGE_MIN,
+            pane_mode || mix_editor,
+            if pane_mode && !mix_editor { side_w } else { self.look.side },
+        );
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
         let pane = slide(ctx, "inspector", pane_mode);
@@ -61,9 +70,9 @@ impl Desk {
         let h = bottom - top;
         let shelf = rect(gap, top, lerp(self.library_width(room), RAIL, fold), h);
         // Without room for a page next to it the side panel lies on top of the page.
-        let covers = s.width() - RAIL - sidebar::WIDTH - 4. * gap < PAGE_MIN;
+        let covers = s.width() - RAIL - side_w - 4. * gap < PAGE_MIN;
         let side_top = lerp(top, strip + gap, expand);
-        let side = Rect { min: vec2(s.right() - (sidebar::WIDTH + gap) * pane, side_top), max: vec2(s.right() - (sidebar::WIDTH + gap) * pane + sidebar::WIDTH, lerp(bottom, s.bottom() - gap, expand)) };
+        let side = Rect { min: vec2(s.right() - (side_w + gap) * pane, side_top), max: vec2(s.right() - (side_w + gap) * pane + side_w, lerp(bottom, s.bottom() - gap, expand)) };
         let max_mix = (s.width() - shelf.right() - 3. * gap - 310.).clamp(296., 560.);
         let panel_w = self.mixer.panel_width.unwrap_or(s.width() * 0.23).clamp(296., max_mix);
         let base_mix = Rect {
@@ -166,6 +175,7 @@ impl Desk {
         if pane > 0.001 && !mix_editor {
             slab("inspector", side, has_bg).show(ctx, |ui| self.side_panel(ui));
         }
+        self.inspector_edge(ctx, side, inspector_r.filter(|_| pane > 0.99 && !covers), inspector_room);
         self.playlist_find_bar(ctx, list_find_rect, list_find, 1.);
         self.recent_searches(ctx);
         self.library_menu(ctx);
