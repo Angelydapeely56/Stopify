@@ -267,6 +267,7 @@ enum Do {
         context: String,
         seed: String,
     },
+    Discover(discover::Seed),
     BlockArtist {
         uri: String,
         name: String,

@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 mod journal;
 mod page;
+pub mod picture;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +45,10 @@ fn local_time() -> (i64, u16) {
             (t.tm_hour * 60 + t.tm_min) as u16,
         )
     }
+}
+
+pub(crate) fn today() -> i64 {
+    local_time().0
 }
 
 pub(crate) fn local_hour() -> u8 {
@@ -212,7 +217,7 @@ impl Listening {
         if self.active.as_ref().is_some_and(|a| a.generation != state.playback_generation) {
             self.finish();
         }
-        if !state.is_playing() || state.audio_loading || state.mix_preview.is_some() {
+        if !state.is_playing() || state.audio_loading || state.mix_preview.is_some() || state.clip {
             if let Some(a) = &mut self.active {
                 a.sample = None;
             }
@@ -285,6 +290,16 @@ impl Listening {
         }
     }
 
+    #[cfg(all(test, feature = "lab"))]
+    pub(crate) fn count(&self) -> usize {
+        self.plays.len()
+    }
+
+    /// Songs heard on `day` or later. Skipped ones do not count.
+    pub(crate) fn played_since(&self, day: i64) -> HashSet<&str> {
+        self.plays.iter().rev().take_while(|p| p.day >= day).filter(|p| !p.skipped).map(|p| p.uri.as_str()).collect()
+    }
+
     fn recent(&self) -> Vec<String> {
         self.plays.iter().rev().take(500).map(|p| p.uri.clone()).collect()
     }
@@ -304,10 +319,14 @@ impl Desk {
         let enabled = !self.extra.no_local_history;
         let local = self.remote_target().is_none();
         let log = &mut self.v.listening;
+        let was_loading = log.loading;
         if !cfg!(any(test, feature = "lab")) {
             log.poll(&self.jobs.user, &self.player, enabled);
         }
         log.observe(&self.local, enabled && local, Instant::now());
+        if was_loading && !log.loading {
+            self.place_own_sections();
+        }
     }
 
     pub fn listening_settings(&mut self, ui: &mut Ui) {

@@ -248,6 +248,9 @@ impl Desk {
                 )
                 .divider(),
             );
+            if t.uri.starts_with("spotify:track:") {
+                list.push(discover_entry(discover::Seed::song(t)));
+            }
             let artists: Vec<ArtistRef> = t
                 .artists
                 .iter()
@@ -385,6 +388,7 @@ impl Desk {
                 seed: String::new(),
             },
         ));
+        list.push(discover_entry(discover::Seed { name: name.to_owned(), context: uri.to_owned(), track: String::new() }));
         list.push(Entry::new(
             Icon::Warning,
             tr("Report"),
@@ -476,6 +480,9 @@ impl Desk {
                 )
                 .danger(),
             );
+        }
+        if u.starts_with("spotify:playlist:") {
+            list.push(discover_entry(discover::Seed { name: name.to_owned(), context: u.clone(), track: String::new() }));
         }
         if u.starts_with("spotify:playlist:")
             || u == LIKED
@@ -572,4 +579,8 @@ impl Desk {
             Do::FavoriteArtist(uri.into(), name.into()),
         )
     }
+}
+
+fn discover_entry(seed: discover::Seed) -> Entry {
+    Entry::new(Icon::Wave, tr("Quick discover"), Do::Discover(seed))
 }

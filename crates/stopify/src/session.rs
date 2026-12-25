@@ -658,7 +658,7 @@ impl Desk {
             self.reload(Route::Profile);
             return;
         }
-        if r == Route::Listening { return; }
+        if matches!(r, Route::Listening | Route::Discover) { return; }
         if matches!(r, Route::Extensions(_)) {
             self.extensions.scanned = None;
             return;
@@ -670,7 +670,7 @@ impl Desk {
         self.jobs.load(r, self.serial, known)
     }
     pub fn ensure(&mut self, r: &Route) {
-        if !matches!(r, Route::Settings | Route::Listening | Route::Extensions(_))
+        if r.loads()
             && !self.pages.contains_key(r)
             && !self.loading.contains_key(r)
             && !self.errors.contains_key(r)
@@ -1745,6 +1745,7 @@ impl Desk {
         self.tick_listening();
         self.tick_output_profile();
         self.tick_everyday(ctx);
+        self.discover_tick(ctx);
         self.poll_playlist_add(ctx);
         self.touch_library();
         self.remember_played();

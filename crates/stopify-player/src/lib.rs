@@ -182,6 +182,8 @@ pub struct PlayerState {
     pub upcoming: Arc<Vec<UpcomingItem>>,
     pub sessions: Arc<Vec<SessionInfo>>,
     pub can_undo: bool,
+    /// What plays is only a part of a song that someone is trying out.
+    pub clip: bool,
     pub queued_count: usize,
     pub queued_duration_ms: u64,
     pub output_lost_serial: u64,
@@ -227,6 +229,7 @@ impl Default for PlayerState {
             upcoming: Arc::new(Vec::new()),
             sessions: Arc::new(Vec::new()),
             can_undo: false,
+            clip: false,
             queued_count: 0,
             queued_duration_ms: 0,
             output_lost_serial: 0,
@@ -261,6 +264,10 @@ pub enum PlayerCommand {
     },
     PlayTrack(Track),
     PlayOnce(Track),
+    /// Like `PlayOnce`, but from the middle of a song. Clips can follow each other, and what
+    /// they interrupted comes back after the last one.
+    PlayClip { track: Track, start_ms: u64 },
+    EndClips,
     SetShuffleMode(ShuffleMode),
     SetSmartCrossfade(bool),
     SetPauseOnDisconnect(bool),

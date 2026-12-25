@@ -19,6 +19,7 @@ fn file(user: &str, r: &Route) -> Option<PathBuf> {
         Route::Library(f) => format!("library {f}"),
         Route::Item(u, 0) if ["album", "artist", "playlist", "show", "collection"].iter().any(|k| u.split(':').any(|p| p == *k)) => u.clone(),
         Route::Profile => "profile".into(),
+        Route::Releases => "releases".into(),
         _ => return None,
     };
     // Titles by Spotify are in the language of the app.

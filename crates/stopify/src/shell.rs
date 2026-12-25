@@ -127,6 +127,7 @@ impl Desk {
             self.mix_keys(ctx);
             return;
         }
+        self.discover_keys(ctx);
         if !self.editing_mix() && ctx.input.take_key(Key::Escape) {
             self.escape(ctx);
             return;
@@ -809,7 +810,7 @@ impl Desk {
                 if old_a > 0.001 {
                     if let Some(old_route) = self.v.prev_route.clone() {
                         let old_page = self.v.prev_page.clone();
-                        if old_page.is_some() || matches!(old_route, Route::Settings | Route::Listening | Route::Extensions(_)) {
+                        if old_page.is_some() || !old_route.loads() {
                             let base_opacity = (1. - t) * chrome;
                             ui.add_enabled(false, |ui| {
                                 ui.opacity = (base_opacity * old_a).clamp(0., 1.);

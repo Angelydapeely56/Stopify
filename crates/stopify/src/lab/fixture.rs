@@ -319,7 +319,13 @@ fn build(r: &Route) -> Option<Page> {
     let item = |u: &str| -> Option<Page> {
         let id = u.rsplit(':').next()?;
         match u {
-            LIKED => return Some(list(LIKED, "Liked Songs", "You", "", None, mix(11, 64))),
+            LIKED => {
+                let mut tracks = mix(11, 64);
+                for (n, t) in tracks.iter_mut().enumerate() {
+                    t.added_at = format!("2025-{:02}-{:02}T08:00:00Z", 12 - n / 6, 28 - n % 6);
+                }
+                return Some(list(LIKED, "Liked Songs", "You", "", None, tracks));
+            }
             BAD_EMPTY => return Some(list(u, "Новый плейлист", "You", "", None, Vec::new())),
             BAD_HUGE => return Some(list(u, "Everything, shuffled", "You", "", Some("m_late"), mix(17, 3000))),
             BAD_FIELDS => {
@@ -349,6 +355,7 @@ fn build(r: &Route) -> Option<Page> {
         Route::Item(u, _) => item(u),
         Route::Cards(_) => None,
         Route::Recents(_) => Some(recents()),
+        Route::Releases => Some(Page::Cards(CardPage { title: "New releases".into(), subtitle: String::new(), cards: ALBUMS.iter().take(6).map(album_card).collect() })),
         Route::Profile | Route::Settings => Some(Page::Profile(actions::UserProfile { uri: "spotify:user:mira".into(), username: "mira".into(), display_name: "Mira".into(), avatar: art("avatar"), ..Default::default() })),
         Route::Lyrics(u) => Some(words(u)),
         Route::User(u) => Some(Page::User(UserProfileView {
@@ -365,8 +372,12 @@ fn build(r: &Route) -> Option<Page> {
             recent_artists: ARTISTS.iter().take(6).map(artist_card).collect(),
             ..Default::default()
         })),
-        Route::Files | Route::Listening | Route::Extensions(_) => None,
+        Route::Files | Route::Listening | Route::Discover | Route::Extensions(_) => None,
     }
+}
+/// What Spotify would find similar to anything.
+pub fn similar() -> Vec<Track> {
+    all_tracks()
 }
 /// A tempo between 118 and 133 and some key for each song, the same on every run.
 pub fn tempos(uris: &[String]) -> HashMap<String, stopify_core::mix::Tempo> {

@@ -7,6 +7,9 @@ use stopify_player::{EqBlend, FilterBlend, VolumeBlend};
 use fixture::{BAD_EMPTY, BAD_ENDLESS, BAD_FIELDS, BAD_HUGE, BAD_OFFLINE};
 use rust_glass::{accessibility::Node, headless::Headless, input::{Event as E, Modifiers}};
 
+mod discover;
+mod own_sections;
+
 const NORMAL: (u32, u32) = (1340, 844);
 const SMALL: (u32, u32) = (760, 540);
 const WIDE: (u32, u32) = (1904, 1026);
@@ -1444,7 +1447,8 @@ async fn impatient() {
     assert_eq!(w.uri(), "spotify:artist:teo");
     // The cover flies from the card to the head, there and back, also when interrupted.
     w.go(Route::home()).await;
-    w.click("Daily Mix 3");
+    let card = w.top("Contour Lines");
+    w.press(card);
     w.frames(6);
     w.save("71-cover-flies");
     w.desk().history_back();

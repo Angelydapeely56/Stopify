@@ -43,6 +43,8 @@ pub enum Event {
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
+    /// Songs for the round of Quick discover with this number.
+    Discover(u64, Result<Vec<Track>, &'static str>),
     Radio(String, String, u64, Result<Vec<Track>, &'static str>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
@@ -56,6 +58,7 @@ pub enum Event {
     PickedDownloadFolder(Option<String>),
     PickedExtension(Option<String>),
     PickedBackground(Option<String>),
+    PictureShared(listening::picture::Shared),
     /// Songs for an extension: its run, its request, and what they are for.
     ExtensionTracks(u64, u64, Vec<Track>, extensions::TrackUse),
 }
@@ -238,6 +241,11 @@ impl Jobs {
                 Page::User(profile)
             }
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
+            Route::Releases => {
+                let since = session::iso(session::now_ms().saturating_sub(90 * 86_400_000));
+                let cards = stopify_core::releases::load_new_releases(&pf, user, &since).await?;
+                Page::Cards(CardPage { title: "New releases".into(), subtitle: String::new(), cards })
+            }
             Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
             Route::Files => Page::Files(
                 tokio::task::spawn_blocking(local_files::all_tracks)
@@ -245,7 +253,7 @@ impl Jobs {
                     .unwrap_or_default(),
             ),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
-            Route::Cards(_) | Route::Listening | Route::Extensions(_) => {
+            Route::Cards(_) | Route::Listening | Route::Discover | Route::Extensions(_) => {
                 return Err(SpotifyError::Status {
                     status: 200,
                     body: "local page".into(),
@@ -499,26 +507,42 @@ impl Jobs {
     pub fn radio(&self, label: String, context: String, seed: String, request: u64) {
         let j = self.clone();
         tokio::spawn(async move {
-            let sp = SpClient::new(j.api.clone());
-            let pf = Pathfinder::new(j.api.clone());
-            let mut seed = seed;
-            if seed.is_empty() && context.starts_with("spotify:artist:") {
-                if let Ok(artist) = load_artist(&pf, &context).await {
-                    seed = artist
-                        .top_tracks
-                        .first()
-                        .map(|t| t.uri.clone())
-                        .unwrap_or_default();
-                }
-            }
-            if seed.is_empty() {
-                seed = context.clone();
-            }
-            let result = load_autoplay(&sp, &j.api, &context, &seed)
-                .await
-                .map_err(|_| tr("Couldn't start radio. Try again."));
+            let result = j.similar(&context, seed).await.map_err(|_| tr("Couldn't start radio. Try again."));
             j.send(Event::Radio(label, context, request, result));
         });
+    }
+    pub fn discover(&self, seed: discover::Seed, request: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let result = tokio::time::timeout(Duration::from_secs(40), j.similar(&seed.context, seed.track)).await;
+            let result = result.ok().and_then(Result::ok).ok_or(tr("Couldn’t find similar songs. Try again."));
+            j.send(Event::Discover(request, result));
+        });
+    }
+    /// Songs similar to a song, an artist or a playlist. `seed` is a song of it, if one is known.
+    async fn similar(&self, context: &str, mut seed: String) -> Result<Vec<Track>, SpotifyError> {
+        #[cfg(feature = "lab")]
+        if lab::fixture::active() {
+            return Ok(lab::fixture::similar());
+        }
+        let sp = SpClient::new(self.api.clone());
+        let pf = Pathfinder::new(self.api.clone());
+        if seed.is_empty() && context.starts_with("spotify:artist:") {
+            if let Ok(artist) = load_artist(&pf, context).await {
+                seed = artist.top_tracks.first().map(|t| t.uri.clone()).unwrap_or_default();
+            }
+        } else if seed.is_empty() && context.starts_with("spotify:playlist:") {
+            if let Ok(list) = load_playlist_for(&sp, &self.api, context, None).await {
+                let songs: Vec<_> = list.tracks.iter().filter(|t| t.uri.starts_with("spotify:track:")).collect();
+                if !songs.is_empty() {
+                    seed = songs[session::now_ms() as usize % songs.len()].uri.clone();
+                }
+            }
+        }
+        if seed.is_empty() {
+            seed = context.to_owned();
+        }
+        load_autoplay(&sp, &self.api, context, &seed).await
     }
     pub fn library_folder(&self, folder: String, request: u64) {
         let j = self.clone();

@@ -69,6 +69,11 @@ fn draw_connect_active(
 impl Desk {
     pub fn skip(&mut self, step: i8) {
         self.v.stage.requested = step;
+        // While clips play, the next song is the next clip.
+        if step > 0 && self.clip_plays() {
+            self.v.discover.skip = true;
+            return;
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.v.remote_ab.clear();
             self.connect.skip(&id, step);

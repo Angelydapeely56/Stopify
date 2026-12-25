@@ -11,8 +11,12 @@ pub enum Route {
     Library(String),
     Item(String, u64),
     Recents(u64),
+    /// Loaded for the home page, which shows them in a section.
+    Releases,
     Files,
     Listening,
+    /// Quick discover.
+    Discover,
     Settings,
     /// Extensions gallery (`""`) or a single extension's detail page (`"<file>"`).
     Extensions(String),
@@ -37,6 +41,10 @@ impl Route {
     }
     pub fn item(u: &str) -> Self {
         Self::Item(if u == LIKED_SONGS_URI { LIKED } else { u }.into(), 0)
+    }
+    /// Whether it shows a [`Page`] that has to be loaded. The others draw what the app knows.
+    pub fn loads(&self) -> bool {
+        !matches!(self, Self::Settings | Self::Listening | Self::Discover | Self::Extensions(_))
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -650,6 +658,9 @@ pub struct Extras {
     pub home_order: Vec<String>,
     pub home_hidden: Vec<(String, String)>,
     pub home_hidden_groups: Vec<String>,
+    /// The new releases that Home has shown already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_releases: Option<Vec<String>>,
     /// The player bar reaches over the whole window.
     pub wide_bar: bool,
     pub no_normalize: bool,
@@ -890,6 +901,8 @@ pub struct View {
     pub membership: HashMap<String, bool>,
     pub revision: u64,
     pub radio_seq: u64,
+    pub own: own_sections::OwnSections,
+    pub discover: discover::Discover,
     pub remote_ab: connect::RemoteAbRepeat,
     pub mini_requested: bool,
     pub mini_artwork: mini::MiniArtwork,

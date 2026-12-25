@@ -46,6 +46,7 @@ impl Desk {
                 self.v.artist_years.insert(uri, year);
             }
             Event::Radio(label, context, request, result) => self.radio_loaded(ctx, &label, &context, request, result),
+            Event::Discover(request, result) => self.discover_loaded(ctx, request, result),
             Event::LibraryFolder(folder, request, result) => self.folder_loaded(ctx, &folder, request, result),
             Event::Readings(uri, found) => {
                 self.v.readings.insert(uri, Some(Arc::new(found)));
@@ -58,6 +59,7 @@ impl Desk {
             Event::PickedExtension(None) => (),
             Event::PickedBackground(Some(path)) => self.set_custom_background(ctx, Some(&path)),
             Event::PickedBackground(None) => (),
+            Event::PictureShared(result) => self.picture_shared(ctx, result),
             Event::DownloadProgress(uri, title, done, total) => self.download_progress(ctx, &uri, &title, done, total),
             Event::DownloadDone(uri, outcome) => self.download_done(ctx, &uri, outcome),
             Event::ExportProgress(id, title, done, total) => self.export_progress(ctx, id, &title, done, total),
@@ -180,6 +182,10 @@ impl Desk {
         if self.v.edit_when_ready.as_deref() == Some(r.uri()) {
             self.v.edit_when_ready = None;
         }
+        // Home does without them.
+        if r == Route::Releases {
+            return;
+        }
         let current = r == self.route;
         let shown = self.pages.contains_key(&r);
         if shown && (current || !stale) {
@@ -207,7 +213,8 @@ impl Desk {
         }
         let library = matches!(r, Route::Library(_));
         let redirect = self.check_song_release_redirect(&r, &page);
-        self.pages.insert(r, page);
+        self.pages.insert(r.clone(), page);
+        self.own_sections(&r);
         if library {
             // A search shows folders too, so any of them can change it.
             self.v.found = Default::default();
@@ -247,7 +254,7 @@ impl Desk {
         }
         self.pages.retain(|k, _| {
             *k == self.route
-                || matches!(k, Route::Profile | Route::Home(_) | Route::Library(_))
+                || matches!(k, Route::Profile | Route::Home(_) | Route::Library(_) | Route::Releases)
                 || k.uri() == LIKED
                 || (matches!(k, Route::Search(_)) && (self.v.past.contains(k) || self.v.forward.contains(k)))
                 || Some(k) == self.v.restore.as_ref()
