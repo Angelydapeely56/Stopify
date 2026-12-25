@@ -18,6 +18,7 @@ pub enum Menu {
         folder: bool,
     },
     Delete(String, String),
+    PlaylistAdd(LibraryItem, Box<Track>, AddCheck),
     /// Something an extension has to say, optionally with sections, progress, and action buttons.
     Message {
         run: Option<u64>,
@@ -85,6 +86,7 @@ impl Menu {
             Create => "create".into(),
             Edit { uri, folder, .. } => format!("edit:{uri}:{folder}"),
             Delete(u, _) => format!("delete:{u}"),
+            PlaylistAdd(item, track, _) => format!("add:{}:{}", item.uri, track.uri),
             Message { from, title, .. } => format!("message:{from}:{title}"),
             Move(u) => format!("move:{u}"),
             Logout => "logout".into(),
@@ -103,6 +105,37 @@ pub enum SleepChoice {
     Minutes(u64),
     EndOfTrack,
     Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddCheck {
+    Checking,
+    Duplicate,
+    Incomplete,
+    Ready,
+}
+
+fn check_add(list: &PlaylistPage, uri: &str) -> AddCheck {
+    if list.tracks.iter().any(|t| t.uri == uri) {
+        AddCheck::Duplicate
+    } else if list.total_tracks > list.tracks.len() as u64 {
+        AddCheck::Incomplete
+    } else {
+        AddCheck::Ready
+    }
+}
+
+#[test]
+fn duplicate_check_does_not_assume_an_incomplete_playlist_is_safe() {
+    let mut list = PlaylistPage {
+        tracks: vec![Track { uri: "a".into(), ..Default::default() }],
+        total_tracks: 2,
+        ..Default::default()
+    };
+    assert_eq!(check_add(&list, "a"), AddCheck::Duplicate);
+    assert_eq!(check_add(&list, "b"), AddCheck::Incomplete);
+    list.total_tracks = 1;
+    assert_eq!(check_add(&list, "b"), AddCheck::Ready);
 }
 
 pub struct PickState {
@@ -132,6 +165,7 @@ impl PickState {
 
 pub enum Submenu {
     Sleep,
+    Snooze,
     Artists(Vec<ArtistRef>),
     Pick(PickState),
 }
@@ -139,6 +173,7 @@ pub enum Submenu {
 #[derive(Clone)]
 enum SubKind {
     Sleep,
+    Snooze,
     Artists(Vec<ArtistRef>),
     Pick(Box<Track>),
 }
@@ -198,6 +233,9 @@ enum Do {
     OpenUrl(String),
     Next(Menu),
     PlayTrack,
+    PlayOnce,
+    Snooze(u64),
+    FavoriteArtist(String, String),
     Queue(bool),
     Edit(String),
     Pin(String, bool),
@@ -311,6 +349,15 @@ impl Desk {
             },
         );
     }
+    fn favorite_entry(&self, uri: &str, name: &str) -> Entry {
+        let favorite = self.favorite_artists().iter().any(|c| c.uri == uri);
+        Entry::new(
+            Icon::Heart,
+            if favorite { tr("Remove from favorites") } else { tr("Add to favorite artists") },
+            Do::FavoriteArtist(uri.into(), name.into()),
+        )
+    }
+
     fn options(&self, m: &Menu, ctx: &Context) -> Vec<Entry> {
         let mut list = Vec::new();
         match m {
@@ -336,6 +383,7 @@ impl Desk {
                 let track = (**t).clone();
                 let local = local_files::is_local_uri(&track.uri);
                 list.push(Entry::new(Icon::Play, tr("Play"), Do::PlayTrack));
+                list.push(Entry::new(Icon::Play, tr("Play once"), Do::PlayOnce));
                 list.push(Entry::new(Icon::Forward, tr("Play next"), Do::Queue(true)));
                 if !local {
                     list.push(
@@ -397,6 +445,11 @@ impl Desk {
                 } else {
                     sleep
                 });
+                if self.snoozed(&track) {
+                    list.push(Entry::new(Icon::Clock, tr("Stop snoozing"), Do::Snooze(0)));
+                } else {
+                    list.push(Entry::submenu(Icon::Clock, tr("Snooze song"), SubKind::Snooze));
+                }
                 if !local {
                     list.push(
                         Entry::new(
@@ -526,6 +579,9 @@ impl Desk {
                         !following,
                     )),
                 ));
+                if !uri.is_empty() {
+                    list.push(self.favorite_entry(uri, name));
+                }
                 let blocked = self.artist_blocked(uri);
                 list.push(Entry::new(
                     Icon::Minus,
@@ -614,6 +670,9 @@ impl Desk {
                     tr("Open"),
                     Do::Open(Route::item(&u)),
                 ));
+                if u.starts_with("spotify:artist:") {
+                    list.push(self.favorite_entry(&u, name));
+                }
                 if let Some(i) = item {
                     list.push(Entry::new(
                         Icon::Pin,
@@ -837,7 +896,7 @@ impl Desk {
         list
     }
     fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. } | Message { .. });
+        let dialog = matches!(m, Edit { .. } | Delete(..) | PlaylistAdd(..) | Clear | ProfileEdit { .. } | Message { .. });
         let w = if matches!(m, ProfileEdit { .. }) {
             448.
         } else if matches!(m, Message { sections, buttons, .. } if !sections.is_empty() || !buttons.is_empty()) {
@@ -859,7 +918,7 @@ impl Desk {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
             ProfileEdit { .. } => 330.,
-            Delete(..) | Clear => 206.,
+            Delete(..) | PlaylistAdd(..) | Clear => 206.,
             // About as much as the text needs. The rest scrolls.
             Message { body, sections, progress, .. } => {
                 let mut lines: usize = body.lines().map(|l| l.chars().count().div_ceil(48).max(1)).sum();
@@ -880,20 +939,48 @@ impl Desk {
         (w, h, pad)
     }
 
+    /// A dismissed dialog never schedules a write, even if its page arrives later.
+    pub fn poll_playlist_add(&mut self, ctx: &mut Context) {
+        if self.v.menu_exit.is_some() { return; }
+        let Some(PlaylistAdd(item, track, AddCheck::Checking)) = &self.v.menu else { return };
+        // The menu handles clicks after this poll. Give Cancel and Escape priority
+        // if the load finishes in the same frame as the user's input.
+        if ctx.time > self.v.menu_time && (ctx.input.down || ctx.input.released || ctx.input.keys.iter().any(|(key, _)| *key == Key::Escape)) {
+            ctx.request_repaint();
+            return;
+        }
+        let route = Route::item(&item.uri);
+        let result = match self.pages.get(&route).map(AsRef::as_ref) {
+            _ if self.loading.contains_key(&route) && ctx.time - self.v.menu_time < 12. => {
+                ctx.request_repaint_after(Duration::from_millis(400));
+                return;
+            }
+            Some(Page::List(l)) => check_add(l, &track.uri),
+            _ => AddCheck::Incomplete,
+        };
+        if result == AddCheck::Ready {
+            if let Some(PlaylistAdd(item, track, _)) = self.v.menu.take() {
+                self.change(ctx, Change::Add(item.uri, *track, item.name));
+            }
+        } else if let Some(PlaylistAdd(_, _, status)) = &mut self.v.menu {
+            *status = result;
+        }
+        ctx.request_repaint();
+    }
+
     fn pick_items(&self, pick: &PickState) -> Vec<LibraryItem> {
         let source: Vec<LibraryItem> = if pick.folder.is_some() {
             pick.items.clone().unwrap_or_default()
         } else {
-            self.library()
-                .iter()
-                .filter(|i| {
-                    matches!(
-                        i.kind,
-                        LibraryKind::LikedSongs | LibraryKind::Playlist | LibraryKind::Folder
-                    )
-                })
-                .cloned()
-                .collect()
+            let recent = self.recent_playlists();
+            let mut items: Vec<_> = recent.iter().map(|p| {
+                self.library().iter().find(|item| item.uri == p.uri).unwrap_or(p).clone()
+            }).collect();
+            items.extend(self.library().iter().filter(|i| {
+                matches!(i.kind, LibraryKind::LikedSongs | LibraryKind::Playlist | LibraryKind::Folder)
+                    && !recent.iter().any(|p| p.uri == i.uri)
+            }).cloned());
+            items
         };
         let q = pick.query.trim().to_lowercase();
         source
@@ -904,6 +991,7 @@ impl Desk {
 
     fn submenu_size(&self, ctx: &Context, sub: &Submenu) -> Vec2 {
         match sub {
+            Submenu::Snooze => vec2(190., ROW_H * 3. + MENU_PAD * 2. + 2.),
             Submenu::Sleep => {
                 let rows = 7 + if self.v.sleep.is_some() { 1 } else { 0 };
                 let extra = if self.v.sleep.is_some() {
@@ -946,6 +1034,7 @@ impl Desk {
     fn same_submenu(sub: &Submenu, kind: &SubKind) -> bool {
         match (sub, kind) {
             (Submenu::Sleep, SubKind::Sleep) => true,
+            (Submenu::Snooze, SubKind::Snooze) => true,
             (Submenu::Artists(a), SubKind::Artists(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.uri == y.uri)
             }
@@ -987,7 +1076,7 @@ impl Desk {
                 .find(|(rect, _)| rect.contains(pointer))
                 .map(|(_, menu)| menu.clone());
             let (w, h, _) = self.menu_dims(ctx, &m, &entries);
-            let area = if matches!(m, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. } | Message { .. }) {
+            let area = if matches!(m, Edit { .. } | Delete(..) | PlaylistAdd(..) | Clear | Logout | ProfileEdit { .. } | Message { .. }) {
                 Rect::from_center_size(ctx.screen.center(), vec2(w, h))
             } else {
                 Rect::from_min_size(self.v.menu_pos, vec2(w, h))
@@ -1065,7 +1154,7 @@ impl Desk {
             ctx.set_focus(None);
             ctx.request_repaint();
         }
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. } | Message { .. });
+        let dialog = matches!(m, Edit { .. } | Delete(..) | PlaylistAdd(..) | Clear | ProfileEdit { .. } | Message { .. });
         let (w, h, pad) = self.menu_dims(ctx, &m, &entries);
         let area = if dialog {
             Rect::from_center_size(ctx.screen.center(), vec2(w, h))
@@ -1225,6 +1314,23 @@ impl Desk {
                         let left_w = (x - a.left() - 10.).max(0.);
                         if left_w > 30. {
                             text(ui, rect(a.left(), by, left_w, 39.), from, 12.5, Weight::Medium, FAINT);
+                        }
+                    }
+                    PlaylistAdd(item, track, status) => {
+                        let checking = *status == AddCheck::Checking;
+                        let title = match status {
+                            AddCheck::Checking => tr("Checking playlist…"),
+                            AddCheck::Duplicate => tr("Already in this playlist"),
+                            _ => tr("Couldn’t check every song"),
+                        };
+                        heading(ui, title);
+                        let body = tf("{song} · {playlist}", &[("song", &track.title), ("playlist", &item.name)]);
+                        para(ui, &ellipsize(&body, 96));
+                        if checking {
+                            let b = rect(a.right() - 114., a.bottom() - 39., 114., 39.);
+                            if pill(ui, "cancel-check", b, tr("Cancel"), None, false) { close = true; }
+                        } else if buttons(ui, a, tr("Add anyway"), &mut close) {
+                            selected = Some(Do::Change(Change::Add(item.uri.clone(), (**track).clone(), item.name.clone())));
                         }
                     }
                     Delete(..) | Clear => {
@@ -1436,6 +1542,7 @@ impl Desk {
             {
                 let (sub, size) = match kind {
                     SubKind::Sleep => (Submenu::Sleep, Vec2::ZERO),
+                    SubKind::Snooze => (Submenu::Snooze, Vec2::ZERO),
                     SubKind::Artists(a) => (Submenu::Artists(a), Vec2::ZERO),
                     SubKind::Pick(t) => (Submenu::Pick(PickState::new(*t)), Vec2::ZERO),
                 };
@@ -1541,7 +1648,10 @@ impl Desk {
                             ctx.toast(Some(Icon::Info), tr("Already in Liked Songs"));
                         }
                     } else {
-                        self.change(ctx, Change::Add(item.uri, track));
+                        let route = Route::item(&item.uri);
+                        self.ensure(&route);
+                        self.popup(ctx, PlaylistAdd(item, Box::new(track), AddCheck::Checking));
+                        self.poll_playlist_add(ctx);
                     }
                 }
                 PickAction::Create(track) => {
@@ -1590,6 +1700,19 @@ impl Desk {
                         self.v.edit_when_ready = Some(u)
                     }
                 }
+                Do::PlayOnce => {
+                    if let Song(t, _) = m {
+                        if self.track_blocked(&t) {
+                            ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
+                        } else {
+                            self.play_once(ctx, &t);
+                        }
+                    }
+                }
+                Do::Snooze(days) => {
+                    if let Song(t, _) = m { self.snooze_song(ctx, &t, days); }
+                }
+                Do::FavoriteArtist(uri, name) => self.toggle_favorite_artist(ctx, uri, name),
                 Do::PlayTrack => {
                     if let Song(t, _) = m {
                         if self.track_blocked(&t) {
@@ -1723,6 +1846,14 @@ impl Desk {
     fn draw_submenu(&self, ui: &mut Ui, menu_sub: &mut Submenu) -> Option<SubAction> {
         ui.spacing = 0.;
         match menu_sub {
+            Submenu::Snooze => {
+                for (label, days) in [(tr("1 day"), 1), (tr("7 days"), 7), (tr("30 days"), 30)] {
+                    if submenu_row(ui, label, None, false).clicked {
+                        return Some(SubAction::Do(Do::Snooze(days)));
+                    }
+                }
+                None
+            }
             Submenu::Sleep => {
                 for (label, choice) in [
                     (tr("5 minutes"), SleepChoice::Minutes(5)),
@@ -1897,6 +2028,8 @@ impl Desk {
                                 Icon::Folder
                             } else if is_liked {
                                 Icon::Heart
+                            } else if pick.folder.is_none() && self.recent_playlists().iter().any(|p| p.uri == item.uri) {
+                                Icon::Clock
                             } else {
                                 Icon::Music
                             };

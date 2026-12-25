@@ -11,7 +11,8 @@ pub enum Change {
     Edit(String, String, String),
     Public(String, bool),
     Delete(String),
-    Add(String, Track),
+    Add(String, Track, String),
+    Restore(String, Track, Position),
     Remove(String, String),
     Move(String, String, Position),
     Place(String, Root),
@@ -25,6 +26,33 @@ pub struct Undo {
     membership: Option<(String, bool)>,
     liked: Option<(String, bool)>,
     notice: Option<extensions::ChangeNotice>,
+    restore: Option<Change>,
+    recent: Option<(String, String)>,
+    forget_undo: bool,
+}
+
+/// Use the row ID beside the one being removed. A URI can occur more than once.
+fn restore_at(l: &PlaylistPage, uid: &str) -> Option<Change> {
+    if uid.is_empty() || l.uids.len() != l.tracks.len() {
+        return None;
+    }
+    let i = l.uids.iter().position(|id| id == uid)?;
+    let position = match l.uids.get(i + 1).filter(|next| !next.is_empty()) {
+        Some(next) => Position::BeforeUid(next.clone()),
+        None if i == 0 => Position::Top,
+        None if !l.uids[i - 1].is_empty() => Position::AfterUid(l.uids[i - 1].clone()),
+        None => Position::Bottom,
+    };
+    Some(Restore(l.uri.clone(), l.tracks[i].clone(), position))
+}
+
+fn insert_at(uids: &[String], pos: &Position, fallback: usize) -> usize {
+    match pos {
+        Position::Top => 0,
+        Position::Bottom => uids.len(),
+        Position::BeforeUid(k) => uids.iter().position(|x| x == k).unwrap_or(fallback),
+        Position::AfterUid(k) => uids.iter().position(|x| x == k).map_or(fallback, |j| j + 1),
+    }
 }
 impl Change {
     fn message(&self) -> &'static str {
@@ -46,6 +74,7 @@ impl Change {
             Public(_, false) => tr("Made private"),
             Delete(_) => tr("Removed from library"),
             Add(..) => tr("Added to playlist"),
+            Restore(..) => tr("Song restored"),
             Remove(..) => tr("Removed from playlist"),
             Move(..) => tr("Track moved"),
             Place(..) => tr("Playlist moved"),
@@ -97,7 +126,8 @@ impl Change {
             Public(u, on) => actions::set_playlist_public(a, user, &u, on).await?,
             Delete(u) if u.contains(":folder:") => actions::delete_folder(a, user, &u).await?,
             Delete(u) => actions::delete_playlist(a, user, &u).await?,
-            Add(u, t) => actions::add_to_playlist(a, &u, &[t.uri], Position::Bottom, None).await?,
+            Add(u, t, _) => actions::add_to_playlist(a, &u, &[t.uri], Position::Bottom, None).await?,
+            Restore(u, t, pos) => actions::add_to_playlist(a, &u, &[t.uri], pos, None).await?,
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
             Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
             Place(u, pos) => actions::move_in_rootlist(a, user, &[u], pos).await?,
@@ -108,7 +138,7 @@ impl Change {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
             Like(..) => vec![Route::item(LIKED), Route::library()],
-            Add(u, _) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
+            Add(u, ..) | Restore(u, ..) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
                 if !u.contains(":folder:") =>
             {
                 vec![Route::item(u), Route::library()]
@@ -185,9 +215,15 @@ impl Change {
                         l.title = n.clone();
                         l.description = d.clone()
                     }
-                    Add(_, t) => {
+                    Add(_, t, _) => {
                         l.tracks.push(t.clone());
                         l.uids.push(String::new())
+                    }
+                    Restore(_, t, pos) => {
+                        l.uids.resize(l.tracks.len(), String::new());
+                        let i = insert_at(&l.uids, pos, l.tracks.len());
+                        l.tracks.insert(i, t.clone());
+                        l.uids.insert(i, String::new());
                     }
                     Remove(_, id) | Move(_, id, _)
                         if !id.is_empty() && l.uids.len() == l.tracks.len() =>
@@ -196,16 +232,7 @@ impl Change {
                             let t = l.tracks.remove(i);
                             let uid = l.uids.remove(i);
                             if let Move(_, _, pos) = self {
-                                let dest = match pos {
-                                    Position::Top => 0,
-                                    Position::Bottom => l.uids.len(),
-                                    Position::BeforeUid(k) => {
-                                        l.uids.iter().position(|x| x == k).unwrap_or(i)
-                                    }
-                                    Position::AfterUid(k) => {
-                                        l.uids.iter().position(|x| x == k).map_or(i, |j| j + 1)
-                                    }
-                                };
+                                let dest = insert_at(&l.uids, pos, i);
                                 l.tracks.insert(dest, t);
                                 l.uids.insert(dest, uid)
                             }
@@ -221,13 +248,55 @@ impl Change {
     }
 }
 impl Desk {
+    pub fn undo_song_removal(&mut self, ctx: &mut Context) -> bool {
+        let Some((change, when)) = self.v.collection_tools.last_removal.as_ref() else {
+            return false;
+        };
+        if when.elapsed() > Duration::from_secs(30) {
+            self.v.collection_tools.last_removal = None;
+            return false;
+        }
+        self.change(ctx, change.clone());
+        true
+    }
+
+    pub fn can_restore_song(&self, uri: &str) -> bool {
+        self.pending.is_none() && self.v.collection_tools.last_removal.as_ref().is_some_and(|(c, at)| {
+            at.elapsed() <= Duration::from_secs(30) && match c {
+                Restore(u, ..) => u == uri,
+                Like(_, true) => uri == LIKED || uri == LIKED_SONGS_URI,
+                _ => false,
+            }
+        })
+    }
+
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
         if self.pending.is_some() {
             ctx.toast(Some(Icon::Clock), tr("Wait for the current edit to finish"));
             return;
         }
+        let restore = match &c {
+            Remove(u, uid) => match self.pages.get(&Route::item(u)).map(AsRef::as_ref) {
+                Some(Page::List(l)) => restore_at(l, uid),
+                _ => None,
+            },
+            Like(t, false) => Some(Like(t.clone(), true)),
+            _ => None,
+        };
+        let recent = match &c {
+            Add(u, _, name) => Some((u.clone(), name.clone())),
+            Create(name, false) if self.v.create_add_track.is_some() => Some((String::new(), name.clone())),
+            _ => None,
+        };
+        let forget_undo = match &c {
+            Restore(..) => true,
+            Like(t, true) => matches!(&self.v.collection_tools.last_removal, Some((Like(old, true), _)) if t.uri == old.uri),
+            Add(u, t, _) => matches!(&self.v.collection_tools.last_removal, Some((Restore(list, old, _), _)) if u == list && t.uri == old.uri),
+            Delete(u) => self.can_restore_song(u),
+            _ => false,
+        };
         let mut keys = c.keys();
-        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..)) {
+        if !matches!(c, Like(..) | Follow(..) | Add(..) | Restore(..) | Remove(..) | Move(..)) {
             keys.extend(
                 self.pages
                     .keys()
@@ -272,7 +341,7 @@ impl Desk {
                 add: *on,
                 uris: vec![t.uri.clone()],
             }),
-            Add(u, t) => Some(extensions::ChangeNotice::Playlist {
+            Add(u, t, _) | Restore(u, t, _) => Some(extensions::ChangeNotice::Playlist {
                 uri: u.clone(),
                 operation: "add",
                 uris: vec![t.uri.clone()],
@@ -301,6 +370,9 @@ impl Desk {
             membership,
             liked,
             notice,
+            restore,
+            recent,
+            forget_undo,
         });
         let j = self.jobs.clone();
         tokio::spawn(async move {
@@ -315,7 +387,7 @@ impl Desk {
         let Some(undo) = self.pending.take() else {
             return;
         };
-        let mut add_after: Option<(String, Track)> = None;
+        let mut add_after = None;
         match res {
             Err(msg) => {
                 self.v.create_add_track = None;
@@ -337,11 +409,31 @@ impl Desk {
                 ctx.toast(Some(Icon::Warning), msg)
             }
             Ok(new) => {
-                ctx.toast(Some(Icon::Check), undo.message);
+                if let Some(inverse) = undo.restore {
+                    self.v.collection_tools.last_removal = Some((inverse, Instant::now()));
+                    ctx.request_repaint_after(Duration::from_secs(31));
+                    ctx.toast(Some(Icon::Check), format!("{} · {}", undo.message, tr("Ctrl+Z to undo")));
+                } else {
+                    if undo.forget_undo {
+                        self.v.collection_tools.last_removal = None;
+                    }
+                    ctx.toast(Some(Icon::Check), undo.message);
+                }
+                if let Some((u, name)) = &undo.recent {
+                    if !u.is_empty() {
+                        self.remember_playlist(u, name);
+                    }
+                }
+                if let Some((u, _)) = &undo.membership {
+                    if self.v.membership.get(u) == Some(&false) {
+                        self.forget_playlist(u);
+                    }
+                }
                 if let Some(notice) = undo.notice {
                     self.extensions.notify_change(&notice);
                 }
                 if let Some(u) = undo.delete {
+                    self.forget_playlist(&u);
                     self.pages.remove(&Route::item(&u));
                     self.pages.remove(&Route::Library(u.clone()));
                     if self.route.uri() == u {
@@ -350,7 +442,8 @@ impl Desk {
                 }
                 if let Some(u) = new {
                     if let Some(track) = self.v.create_add_track.take() {
-                        add_after = Some((u, track));
+                        let name = undo.recent.map(|(_, name)| name).unwrap_or_default();
+                        add_after = Some(Change::Add(u, track, name));
                     } else {
                         self.go(Route::item(&u))
                     }
@@ -362,8 +455,8 @@ impl Desk {
                 self.reload(k)
             }
         }
-        if let Some((u, track)) = add_after {
-            self.change(ctx, Change::Add(u, track));
+        if let Some(change) = add_after {
+            self.change(ctx, change);
         }
     }
     pub fn like(&mut self, ctx: &mut Context, t: &Track) {
@@ -393,6 +486,25 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn undo_restores_the_right_copy_and_position() {
+        let make = |title: &str| Track { uri: "same".into(), title: title.into(), ..Default::default() };
+        for id in ["a", "b", "c"] {
+            let list = PlaylistPage {
+                uri: "p".into(),
+                tracks: vec![make("first"), make("second"), make("third")],
+                uids: vec!["a".into(), "b".into(), "c".into()],
+                ..Default::default()
+            };
+            let inverse = restore_at(&list, id).unwrap();
+            let mut page = Page::List(list);
+            Remove("p".into(), id.into()).preview(&mut page, false);
+            inverse.preview(&mut page, false);
+            let Page::List(restored) = page else { panic!() };
+            assert_eq!(restored.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["first", "second", "third"]);
+            assert_eq!(restored.uids.len(), restored.tracks.len());
+        }
+    }
     #[test]
     fn moving_duplicates_uses_row_ids() {
         let t = Track {

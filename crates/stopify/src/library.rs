@@ -6,6 +6,23 @@ use std::rc::Rc;
 
 /// Library filters. At most four choices; none selected means everything.
 pub const KINDS: [&str; 6] = ["Playlists", "Albums", "Artists", "Podcasts", "Audiobooks", "Folders"];
+
+/// Map an original row into the full playback order, keeping repeated URIs distinct.
+fn playback_index(order: Option<&[usize]>, source: usize) -> Option<usize> {
+    match order {
+        Some(order) => order.iter().position(|&i| i == source),
+        None => Some(source),
+    }
+}
+
+#[test]
+fn filtered_row_starts_in_the_full_sorted_context() {
+    let sorted = [3, 1, 0, 2];
+    let filtered = [1, 2];
+    assert_eq!(playback_index(Some(&sorted), filtered[1]), Some(3));
+    assert_eq!(playback_index(None, filtered[0]), Some(1));
+    assert_eq!(playback_index(Some(&sorted), 4), None);
+}
 /// Height of an entry in the column: with its cover, as a line of text, and as a cover in the rail.
 const ITEM: f32 = 46.;
 const LINE: f32 = 30.;
@@ -855,6 +872,11 @@ impl Desk {
     }
 
     pub fn rows(&mut self, ui: &mut Ui, list: Rows) {
+        let order = list.order;
+        self.rows_with_order(ui, list, order);
+    }
+
+    pub fn rows_with_order(&mut self, ui: &mut Ui, list: Rows, playback: Option<&[usize]>) {
         let (w, h) = (ui.available_width(), self.look.row);
         let ts = list.tracks;
         let len = list.order.map_or(ts.len(), |o| o.len().min(ts.len()));
@@ -922,6 +944,7 @@ impl Desk {
         // Between two songs there is their transition.
         let step = h + if mix { mixer::GAP } else { 0. };
         let area = row(ui, step * n as f32);
+        self.locate_song(ui, ts, list.order, n, area.top(), step);
         // Only rows in view are laid out, so three thousand cost the same as twenty.
         let first = ((ui.clip.top() - area.top()) / step).floor().max(0.) as usize;
         let last = (((ui.clip.bottom() - area.top()) / step).ceil().max(0.) as usize).min(n);
@@ -939,6 +962,7 @@ impl Desk {
                 item_title(&t.uri, &t.title)
             };
             let (r, _) = hit(ui, id, b, name);
+            if r.hovered { self.middle_queue(ui, b, t); }
             let menu_open = matches!(&self.v.menu, Some(Menu::Song(song, _)) if song.uri == t.uri);
             let inside = r.hovered || self.over(ui, b) || menu_open;
             let hover = ui.ctx.animate_bool(id.with("inside"), inside, Tuning::SNAP);
@@ -952,6 +976,7 @@ impl Desk {
                 let base = Color::white(0.075 * hover).lerp(accent_color().fade(0.13), if on { 1. } else { 0. });
                 ui.painter().fill(b, h * 0.24, base.lerp(accent_color().fade(0.16), if picked { 1. } else { 0. }));
             }
+            self.highlight_song(ui, t, i, b);
             let index = mid(0., 42.);
             if choosing && pickable {
                 let c = index.center();
@@ -1051,13 +1076,14 @@ impl Desk {
                         self.remember_history(recent_item_from_track(t));
                     }
                     let ordered: Vec<Track>;
-                    let play_ts: &[Track] = if let Some(o) = list.order {
+                    let Some(start) = playback_index(playback, src) else { continue };
+                    let play_ts: &[Track] = if let Some(o) = playback {
                         ordered = o.iter().filter_map(|&j| ts.get(j).cloned()).collect();
                         &ordered
                     } else {
                         ts
                     };
-                    self.play_index(list.name, list.uri, play_ts, i, ui.ctx.time)
+                    self.play_index(list.name, list.uri, play_ts, start, ui.ctx.time)
                 }
             }
         }
@@ -1112,13 +1138,10 @@ impl Desk {
         self.v.editing |= ui.in_rect("local-filter", sub(a, a.width() - w, 0., w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.local_filter).search().hint(tr("Filter")).width(w)).focused);
         ui.space(12.);
         let q = self.v.local_filter.trim().to_lowercase();
-        let filter: Vec<Track> = if q.is_empty() {
-            vec![]
-        } else {
-            ts.iter().filter(|t| t.title.to_lowercase().contains(&q) || t.artist_names.to_lowercase().contains(&q)).cloned().collect()
-        };
-        let songs = if q.is_empty() { ts } else { &filter };
-        if songs.is_empty() {
+        let filter = (!q.is_empty()).then(|| ts.iter().enumerate()
+            .filter(|(_, t)| pages::track_matches_filter(t, &q))
+            .map(|(i, _)| i).collect::<Vec<_>>());
+        if filter.as_ref().map_or(ts.is_empty(), Vec::is_empty) {
             let (title, hint) = if q.is_empty() {
                 (tr("No songs in these folders"), tr("Add another one, or rescan after copying music here"))
             } else {
@@ -1126,7 +1149,7 @@ impl Desk {
             };
             state(ui, Icon::Music, title, hint, None);
         } else {
-            self.rows(ui, Rows { name: tr("Local files"), uri: LOCAL, tracks: songs, order: None, own: None, limit: usize::MAX, art: ui.available_width() >= pages::TIGHT })
+            self.rows_with_order(ui, Rows { name: tr("Local files"), uri: LOCAL, tracks: ts, order: filter.as_deref(), own: None, limit: usize::MAX, art: ui.available_width() >= pages::TIGHT }, None)
         }
     }
     fn forget_folder(&mut self, path: &str) {

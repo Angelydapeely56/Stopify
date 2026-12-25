@@ -87,7 +87,95 @@ fn chip(ui: &mut Ui, key: &str, a: Rect, label: &str, on: bool) -> bool {
     r.clicked()
 }
 
+fn matches_lyric(words: &str, query: &str) -> bool {
+    words.to_lowercase().contains(query)
+}
+
+fn lyric_position(start_ms: u64, offset: i64) -> u64 {
+    start_ms.saturating_add_signed(-offset)
+}
+
+#[test]
+fn lyric_search_matches_unicode_and_respects_timing_adjustments() {
+    assert!(matches_lyric("La VÍA", "vía"));
+    assert!(!matches_lyric("La VÍA", "otra"));
+    assert_eq!(lyric_position(250, 500), 0);
+    assert_eq!(lyric_position(1000, -150), 1150);
+}
+
 impl Desk {
+    /// Find in the current lyrics only. Never fetch a second copy or submit the query.
+    fn find_lyrics(&mut self, ui: &mut Ui, b: Rect, song: &Track, l: &lyrics::Lyrics, synced: bool) -> bool {
+        let search = &mut self.v.collection_tools.lyrics;
+        if search.song != song.uri {
+            *search = collection_tools::LyricSearch { song: song.uri.clone(), ..Default::default() };
+        }
+        let foot = rect(b.left(), b.bottom() + 2., b.width(), 36.);
+        let toggle = sub(foot, 0., 0., 34., 36.);
+        if !search.open {
+            if icon(ui, "find-lyrics", toggle, Icon::Search, tr("Find in lyrics"), false) {
+                search.open = true;
+                search.focus = true;
+                ui.ctx.request_repaint();
+            }
+            return false;
+        }
+        if icon(ui, "close-find-lyrics", toggle, Icon::Close, tr("Close"), false) {
+            search.open = false;
+            search.query.clear();
+            ui.ctx.set_focus(None);
+            ui.ctx.request_repaint();
+            return false;
+        }
+        let w = (foot.width() - 40.).clamp(1., 440.);
+        let hint = tr("Find in lyrics");
+        let r = ui.in_rect("lyric-search", sub(foot, 40., 0., w, 36.), |ui| {
+            ui.add(TextEdit::new(&mut search.query).search().hint(hint).width(w))
+        });
+        ui.ctx.access_label(r.id, hint);
+        if std::mem::take(&mut search.focus) {
+            ui.ctx.set_focus(Some(r.id));
+            ui.ctx.request_repaint();
+        }
+        self.v.editing |= r.focused;
+        let q = search.query.trim().to_lowercase();
+        if q.is_empty() { return false; }
+        let mut seek = None;
+        ui.in_rect(("lyric-results", &song.uri), b, |ui| {
+            if r.changed { set_scroll_offset(ui, "matches", Vec2::ZERO); }
+            ScrollArea::new().id("matches").height(b.height()).show(ui, |ui| {
+                let timestamp = if synced { 55. } else { 0. };
+                let style = TextStyle::new(17.).weight(Weight::Semibold)
+                    .wrap((ui.available_width() - timestamp - 24.).max(1.))
+                    .align(if l.is_rtl { TextAlign::Right } else { TextAlign::Left });
+                let mut found = false;
+                for (i, line) in l.lines.iter().enumerate().filter(|(_, line)| matches_lyric(&line.words, &q)) {
+                    found = true;
+                    let layout = ui.layout_text(&line.words, &style);
+                    let a = row(ui, layout.size.y + 20.);
+                    if !ui.clip.intersects(&a) { continue; }
+                    if synced {
+                        let (response, h) = hit(ui, ("match", i), a, &line.words);
+                        ui.painter().fill(a, 8., Color::white(h * 0.11));
+                        text(ui, sub(a, 8., 0., timestamp, a.height()), &format_ms(line.start_ms), 13., Weight::Medium, MUTED);
+                        if response.clicked() { seek = Some(line.start_ms); }
+                    }
+                    let x = if l.is_rtl { a.right() - layout.size.x - 12. } else { a.left() + timestamp + 12. };
+                    ui.painter().text(vec2(x, a.top() + 10.), &layout, WHITE);
+                }
+                if !found { center(ui, b, tr("No matching lines"), 16., Weight::Medium, MUTED); }
+            });
+        });
+        if let Some(ms) = seek {
+            search.open = false;
+            search.query.clear();
+            ui.ctx.set_focus(None);
+            self.seek_active(lyric_position(ms, self.extra.offset as i64));
+            ui.ctx.request_repaint();
+        }
+        true
+    }
+
     /// How the lines of a song are read, once that is worked out.
     fn readings(&mut self, uri: &str, l: &lyrics::Lyrics) -> Option<Arc<Vec<LineReading>>> {
         let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
@@ -175,8 +263,8 @@ impl Desk {
             TextAlign::Left
         });
         let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
-        let foot = if furigana || latin { 34. } else { 0. };
-        let b = rect(a.center().x - width * 0.5, a.top(), width, a.height() - foot);
+        let b = rect(a.center().x - width * 0.5, a.top(), width, (a.height() - 40.).max(1.));
+        if !l.lines.is_empty() && self.find_lyrics(ui, b, song, l, synced) { return; }
         let done = ui.in_rect(("verse", &song.uri, big), b, |ui| {
             let now = clock(ui, pos, playing).saturating_add_signed(self.extra.offset as i64);
             let source = (Arc::as_ptr(page.as_ref().unwrap()) as usize, found.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize));
@@ -265,7 +353,7 @@ impl Desk {
                     let words = &l.lines[i].words;
                     let (response, h) = hit(ui, i, r, words);
                     if response.clicked() && synced {
-                        self.seek_active(line.from.saturating_add_signed(-(self.extra.offset as i64)));
+                        self.seek_active(lyric_position(line.from, self.extra.offset as i64));
                         ui.ctx.set(manual, 0.01f64)
                     }
                     let Stack { main, base, ruby, latin, height } = Stack::new(ui, words, reading(i), show, &style);
@@ -330,8 +418,8 @@ impl Desk {
             center(ui, a, tr("Instrumental"), 22., Weight::Bold, MUTED);
             return;
         }
-        if foot > 0. {
-            self.verse_foot(ui, rect(b.left(), b.bottom() + 6., width, 26.), l, flat)
+        if (furigana || latin) && !self.v.collection_tools.lyrics.open {
+            self.verse_foot(ui, rect(b.left() + 38., b.bottom() + 6., (width - 38.).max(1.), 26.), l, flat)
         }
     }
 }
