@@ -33,8 +33,7 @@ fn login_screens() {
         stored_graphics: Graphics::Medium,
         stored_reduce: false,
         stored_skin: Some(Skin::Glass),
-        stored_theme: String::new(),
-        stored_colors: Default::default(),
+        stored_theme: Default::default(),
         stored_window: None,
         mini: mini::MiniWindow::default(),
     };

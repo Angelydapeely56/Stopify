@@ -61,6 +61,16 @@ impl Look {
             Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
         }
     }
+    /// With the sizes that the theme sets.
+    pub fn themed(self, theme: &css::CustomTheme) -> Self {
+        Self {
+            radius: theme.panel_radius.unwrap_or(self.radius),
+            gap: theme.gap.unwrap_or(self.gap),
+            row: theme.row_height.unwrap_or(self.row),
+            card: theme.cover_size.unwrap_or(self.card),
+            ..self
+        }
+    }
     pub fn apply(&self, ctx: &mut Context) {
         ctx.theme.thick.blur = self.blur;
         ctx.theme.regular.blur = self.blur * 0.75;
@@ -616,8 +626,13 @@ pub fn press(ui: &mut Ui, r: &Response) -> f32 {
     ui.ctx
         .animate_bool(r.id.with("down"), r.held, Tuning::PRESS)
 }
+/// Corners of buttons that say something. Round ends unless the theme sets them.
+fn button_corner() -> Corner {
+    css::active().button_radius.map_or(Corner::Capsule, Corner::Radius)
+}
 pub fn surface(ui: &mut Ui, a: Rect, r: f32, t: f32) {
     let theme = css::active();
+    let r = theme.card_radius.unwrap_or(r);
     let op = theme.surface_opacity.unwrap_or(1.0);
     let top = theme
         .surface_bg
@@ -824,12 +839,12 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     let mut p = ui.painter();
     p.gradient(
         b,
-        Corner::Capsule,
+        button_corner(),
         norm_top.lerp(act_top, t).fade(op),
         norm_bottom.lerp(act_bottom, t).fade(op),
         vec2(0.1, 1.),
     );
-    p.stroke(b, Corner::Capsule, 1., border);
+    p.stroke(b, button_corner(), 1., border);
     let mut label = b.shrink2(vec2(8., 0.));
     if let Some(i) = i {
         let width = ui
@@ -851,7 +866,7 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
 /// A button that is only an outline, as Spotify draws Follow.
 pub fn outline(ui: &mut Ui, key: impl Hash, a: Rect, s: &str) -> bool {
     let (r, h) = hit(ui, key, a, s);
-    ui.painter().stroke(a.expand(h), Corner::Capsule, 1., muted_color().lerp(text_color(), h));
+    ui.painter().stroke(a.expand(h), button_corner(), 1., muted_color().lerp(text_color(), h));
     center(ui, a, s, 14., Weight::Bold, WHITE);
     r.clicked()
 }
@@ -963,7 +978,7 @@ pub fn chip(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, size: f32, on: bool) 
     let (r, h) = hit(ui, key, a, s);
     let d = press(ui, &r);
     let t = ui.ctx.animate_bool(r.id.with("sel"), on, Tuning::SNAP);
-    ui.painter().fill(a.shrink(d), Corner::Capsule, Color::white(0.09 + 0.07 * h).lerp(text_color(), t));
+    ui.painter().fill(a.shrink(d), button_corner(), Color::white(0.09 + 0.07 * h).lerp(text_color(), t));
     center(ui, a, s, size, Weight::Semibold, text_color().lerp(ink_color(), t));
     r.clicked()
 }
@@ -978,6 +993,10 @@ pub fn beside(ui: &mut Ui, id: Id, a: Rect, label: &str) {
 /// Corner radius of a square cover. Spotify prints labels into the corners of its own covers,
 /// so it has to stay small.
 pub fn cover_radius(width: f32) -> f32 {
+    if let Some(radius) = css::active().cover_radius {
+        // Meant for the covers of a shelf. Small ones get as much as fits their size.
+        return radius * (width / 160.).clamp(0.25, 1.);
+    }
     if css::spotify() {
         return if width > 90. { 6. } else { 4. };
     }
@@ -1285,12 +1304,11 @@ impl Art {
         &mut self,
         ctx: &mut Context,
         jobs: &Jobs,
-        path: &str,
+        art: &ImageSet,
         dim: u8,
     ) -> bool {
-        let art = custom_background_art(path);
         let side = ctx.screen.width().max(ctx.screen.height()).max(1280.);
-        let Some((id, born, aspect)) = self.picture(ctx, jobs, &art, side, ArtworkQuality::Highest) else {
+        let Some((id, born, aspect)) = self.picture(ctx, jobs, art, side, ArtworkQuality::Highest) else {
             return false;
         };
         let alpha = if ctx.theme.reduce_motion || born == f64::NEG_INFINITY {

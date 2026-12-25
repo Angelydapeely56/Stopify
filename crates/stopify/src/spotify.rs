@@ -29,10 +29,10 @@ pub fn head_cover(w: f32) -> f32 {
     // of the layout (the window supplies the larger interface points).
     if w < 600. { 115. } else if w < 860. { 162. } else { 208. }
 }
-fn slab(id: &str, a: Rect, has_bg: bool) -> Panel {
+fn slab(id: &str, a: Rect, radius: f32, has_bg: bool) -> Panel {
     let tint = if has_bg { panel_color().fade(0.70) } else { panel_color() };
     let plain = Material { tint: Some(tint), shadow: 0., ..Material::REGULAR };
-    Panel::new(id, a).padding(0.).corner(8.).material(plain)
+    Panel::new(id, a).padding(0.).corner(radius).material(plain)
 }
 
 impl Desk {
@@ -105,11 +105,11 @@ impl Desk {
             if list_find { list_find_rect } else { Rect::default() },
         ];
 
-        let has_bg = self.extra.custom_background.is_some();
+        let has_bg = self.has_background();
         if expand < 0.999 {
             self.top_bar(ctx, rect(0., strip, s.width(), TOP), 1. - expand);
             if !full_page {
-                slab("library", shelf, has_bg).presence(1. - expand).show(ctx, |ui| {
+                slab("library", shelf, t.radius, has_bg).presence(1. - expand).show(ctx, |ui| {
                     ui.clip = ui.clip.intersect(shelf);
                     if fold > 0.5 { self.spotify_rail(ui) } else { self.spotify_shelf(ui) }
                 });
@@ -151,7 +151,7 @@ impl Desk {
                     self.mixer.panel_width = Some((panel_w - r.delta.x).clamp(296., max_mix));
                 }
             }
-            slab("mix-panel", mix_rect, has_bg).presence(mix_t).padding(0.).show(ctx, |ui| {
+            slab("mix-panel", mix_rect, t.radius, has_bg).presence(mix_t).padding(0.).show(ctx, |ui| {
                 ui.clip = ui.clip.intersect(mix_rect);
                 self.spotify_mix_editor(ui);
             });
@@ -173,7 +173,7 @@ impl Desk {
             self.stage(ctx, Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) }, expand)
         }
         if pane > 0.001 && !mix_editor {
-            slab("inspector", side, has_bg).show(ctx, |ui| self.side_panel(ui));
+            slab("inspector", side, t.radius, has_bg).show(ctx, |ui| self.side_panel(ui));
         }
         self.inspector_edge(ctx, side, inspector_r.filter(|_| pane > 0.99 && !covers), inspector_room);
         self.playlist_find_bar(ctx, list_find_rect, list_find, 1.);
@@ -215,7 +215,7 @@ impl Desk {
         let screen = ctx.screen;
         {
             let mut p = ctx.painter(layer, screen);
-            let mask = p.add_mask(main, 8., false, Feather::default());
+            let mask = p.add_mask(main, self.look.radius, false, Feather::default());
             p.with_mask(mask, |p| {
                 p.fill(bar, 0., raised_color().fade(shown * t));
             });
@@ -253,18 +253,19 @@ impl Desk {
         let mut channel = |n: u8, v: f32| ctx.animate(Id::new(("page-tint", n)), v, Tuning::SMOOTH);
         let tint = Color::rgb(channel(0, tint.r), channel(1, tint.g), channel(2, tint.b));
         let scrolled = self.v.page_scroll;
-        let panel_alpha = shown * if self.extra.custom_background.is_some() { 0.68 } else { 1. };
+        let panel_alpha = shown * if self.has_background() { 0.68 } else { 1. };
         // In the background, which is below the page whichever of the two was drawn first.
+        let radius = self.look.radius;
         let mut p = ctx.background();
         if self.extra.theme == "custom" {
             let theme = css::active();
             let top = theme.bg_top.unwrap_or(panel_color());
             let bottom = theme.bg_bottom.unwrap_or(panel_color());
-            p.gradient(a, 8., top.fade(panel_alpha), bottom.fade(panel_alpha), vec2(0.25, 1.));
+            p.gradient(a, radius, top.fade(panel_alpha), bottom.fade(panel_alpha), vec2(0.25, 1.));
             return;
         }
-        p.fill(a, 8., panel_color().fade(panel_alpha));
-        let inside = p.add_mask(a, 8., false, Feather::default());
+        p.fill(a, radius, panel_color().fade(panel_alpha));
+        let inside = p.add_mask(a, radius, false, Feather::default());
         p.with_mask(inside, |p| {
             let mut shade = |y: f32, h: f32, from: Color, to: Color| {
                 let b = sub(a, 0., y - scrolled, a.width(), h);
@@ -288,7 +289,7 @@ impl Desk {
         })
     }
     fn top_bar(&mut self, ctx: &mut Context, a: Rect, shown: f32) {
-        let has_bg = self.extra.custom_background.is_some();
+        let has_bg = self.has_background();
         region(ctx, "top-bar", a, |ui| {
             ui.opacity = shown;
             if has_bg {

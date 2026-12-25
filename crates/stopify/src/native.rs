@@ -94,6 +94,18 @@ pub fn pick_extension() -> Option<String> {
     )
 }
 
+pub fn pick_theme() -> Option<String> {
+    #[cfg(windows)]
+    return run_dialog(FOS_FILEMUSTEXIST);
+    #[cfg(target_os = "macos")]
+    return run_dialog(r#"choose file with prompt "Choose theme (.css)""#);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    run_dialog(
+        &["--file-selection", "--file-filter=Themes | *.css"],
+        &["--getopenfilename", ".", "*.css"],
+    )
+}
+
 /// Puts a picture on the clipboard.
 #[cfg(windows)]
 pub fn copy_image(image: &image::RgbaImage) -> Result<(), String> {

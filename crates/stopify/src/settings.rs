@@ -586,12 +586,7 @@ impl Desk {
                 let a = row(ui, 34.);
                 this.v.settings_find.mark(ui, a, tr("Theme"));
                 text(ui, a, tr("Theme"), 15., Weight::Semibold, WHITE);
-                let current = if this.extra.theme == "custom" {
-                    tr("Custom theme")
-                } else {
-                    themes::find(&this.extra.theme).map_or(tr("Default"), |t| t.name)
-                };
-                right(ui, a, current, 14., Weight::Medium, MUTED);
+                right(ui, a, &this.theme_name(), 14., Weight::Medium, MUTED);
                 this.theme_settings(ui);
                 ui.space(4.);
                 this.zoom_level(ui);

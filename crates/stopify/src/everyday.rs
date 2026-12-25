@@ -172,7 +172,7 @@ impl Desk {
             let new = self.extra.everyday.theme.current();
             if new != self.v.everyday.automatic.as_deref() {
                 self.v.everyday.automatic = new.map(str::to_owned);
-                css::set_preset(self.effective_theme(), self.extra.custom_colors);
+                css::set_base(self.theme_base());
                 ctx.request_repaint();
             }
         }

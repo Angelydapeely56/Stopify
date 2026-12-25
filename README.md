@@ -36,7 +36,7 @@ Read the [latest changelog](RELEASE_NOTES.md) or open **Settings → System → 
 | Feature | What you get |
 | :--- | :--- |
 | **Fast cold startup & low resource use** | Native Rust UI with parallel GPU shader compilation, background system font loading, and smart frame/artwork caching. |
-| **Two layouts, 15 themes & custom wallpapers** | Switch instantly between **Liquid Glass** and a classic **Spotify** desktop layout, with 15 built-in themes and custom background images with adjustable dimming. |
+| **Two layouts, 15 themes & your own** | Switch instantly between **Liquid Glass** and a classic **Spotify** desktop layout, with 15 built-in themes and custom background images with adjustable dimming. [Make and share your own themes](docs/themes.md). |
 | **Dedicated Extensions tab** | Sandboxed QuickJS runtime supporting Spicetify-style and native `Stopify.*` APIs, Grid/List catalog views, rich detail pages, inline settings, and drag-and-drop `.js` install. |
 | **Audiophile playback controls** | Gapless playback, up to 12s crossfade, loudness normalization, 6- or 12-band equalizer with live spectrum, and Lossless audio support (with Premium). |
 | **Clean desktop ergonomics** | Remembers window size & maximized state, closes cleanly on `X` (or minimizes to tray if preferred), and checks for updates quietly with a dismissible sidebar banner. |
@@ -54,6 +54,14 @@ Pick the translucent **Liquid Glass** look above, or switch to a familiar **Spot
 <p align="center">
   <img src="docs/images/themes.webp" alt="Themes and appearance settings">
 </p>
+
+---
+
+### Make your own theme
+
+Open **Settings → Appearance** and choose **New theme**. Change colors, corners, spacing, sizes and the font, and watch the app follow. No code needed.
+
+Every theme is one file, so you can send it to a friend. They drop it on the Stopify window to use it. [Make a theme](docs/themes.md) shows how, and lists everything a theme can change.
 
 ---
 

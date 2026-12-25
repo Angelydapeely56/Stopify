@@ -9,6 +9,7 @@ use rust_glass::{accessibility::Node, headless::Headless, input::{Event as E, Mo
 
 mod discover;
 mod own_sections;
+mod own_themes;
 
 const NORMAL: (u32, u32) = (1340, 844);
 const SMALL: (u32, u32) = (760, 540);

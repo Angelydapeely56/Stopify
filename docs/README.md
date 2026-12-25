@@ -5,7 +5,7 @@ You can change how Stopify behaves and looks, on your own computer or for everyo
 | I want to | What it takes | Guide |
 | --- | --- | --- |
 | Add a button, a shortcut or automatic behavior | One JavaScript file | [Extensions](extensions.md) |
-| Change the colors | One CSS file | [Themes](themes.md) |
+| Change colors, shapes, sizes, the font or the wallpaper | Nothing, or one CSS file | [Themes](themes.md) |
 | Change the app itself, or fix a translation | Rust, or a JSON file | [The app](app.md) |
 
 Extensions and themes work with the downloaded app. You don't have to build Stopify for them.

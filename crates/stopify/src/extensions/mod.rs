@@ -1493,7 +1493,7 @@ pub enum TrackUse {
     Next,
 }
 /// Keeps the version that was there as `.bak`.
-fn install(from: &std::path::Path, dir: &std::path::Path) -> std::io::Result<String> {
+pub fn install(from: &std::path::Path, dir: &std::path::Path) -> std::io::Result<String> {
     let bad = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
     let name = from.file_name().and_then(|n| n.to_str()).ok_or_else(bad)?.to_owned();
     if std::fs::metadata(from)?.len() > LARGEST {
