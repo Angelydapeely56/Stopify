@@ -56,6 +56,8 @@ pub enum Event {
     PointerUp,
     /// The secondary button went down.
     SecondaryDown,
+    /// The middle mouse button went down.
+    MiddleDown,
     /// The mouse back (X1) button was pressed.
     Back,
     /// The mouse forward (X2) button was pressed.
@@ -105,6 +107,8 @@ pub struct Input {
     pub released: bool,
     /// The secondary button went down this frame.
     pub secondary_clicked: bool,
+    /// The middle mouse button went down this frame.
+    pub middle_clicked: bool,
     /// The mouse back button was pressed this frame.
     pub back: bool,
     /// The mouse forward button was pressed this frame.
@@ -145,6 +149,7 @@ impl Input {
         self.pressed = false;
         self.released = false;
         self.secondary_clicked = false;
+        self.middle_clicked = false;
         self.back = false;
         self.forward = false;
         self.double_clicked = false;
@@ -187,6 +192,7 @@ impl Input {
                     }
                 }
                 Event::SecondaryDown => self.secondary_clicked = true,
+                Event::MiddleDown => self.middle_clicked = true,
                 Event::Back => self.back = true,
                 Event::Forward => self.forward = true,
                 Event::Scroll(d) => {
@@ -250,6 +256,16 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn middle_click_is_a_one_frame_event_without_a_primary_press() {
+        let mut i = Input::new();
+        i.begin(&[Event::MiddleDown], 1.);
+        assert!(i.middle_clicked);
+        assert!(!i.pressed && !i.down && !i.secondary_clicked);
+        i.begin(&[], 2.);
+        assert!(!i.middle_clicked);
+    }
 
     #[test]
     fn click_within_one_frame_is_not_lost() {

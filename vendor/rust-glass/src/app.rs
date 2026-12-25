@@ -1008,6 +1008,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 (ElementState::Pressed, MouseButton::Left) => self.events.push(Event::PointerDown),
                 (ElementState::Released, MouseButton::Left) => self.events.push(Event::PointerUp),
                 (ElementState::Pressed, MouseButton::Right) => self.events.push(Event::SecondaryDown),
+                (ElementState::Pressed, MouseButton::Middle) => self.events.push(Event::MiddleDown),
                 (ElementState::Pressed, MouseButton::Back) => self.events.push(Event::Back),
                 (ElementState::Pressed, MouseButton::Forward) => self.events.push(Event::Forward),
                 _ => dirty = false,
