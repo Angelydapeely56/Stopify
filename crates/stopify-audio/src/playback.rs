@@ -14,6 +14,15 @@ use std::time::{Duration, Instant};
 
 const FADE_SECS: f32 = 0.12;
 
+// A missing explicit endpoint must never quietly start playing through
+// the default speakers when the listener has enabled protection.
+static PROTECT_OUTPUT: AtomicBool = AtomicBool::new(false);
+
+pub fn protect_output(on: bool) {
+    PROTECT_OUTPUT.store(on, Ordering::Relaxed);
+}
+
+
 /// On Windows cpal starts the output thread at normal priority unless its `realtime` feature is
 /// on. Register it with MMCSS so heavy CPU or disk load cannot starve the callback.
 #[cfg(target_os = "windows")]
@@ -698,11 +707,17 @@ impl Output {
             }
         }
         let host = cpal::default_host();
-        // A chosen device that is unplugged must not leave the player silent.
+        // Only fall back when the user has allowed a different output.
         let device = id
             .and_then(|raw| raw.parse().ok())
             .and_then(|id| host.device_by_id(&id))
-            .or_else(|| host.default_output_device())
+            .or_else(|| {
+                if id.is_some() && PROTECT_OUTPUT.load(Ordering::Relaxed) {
+                    None
+                } else {
+                    host.default_output_device()
+                }
+            })
             .ok_or("audio output device unavailable")?;
         let mut config = device
             .default_output_config()
