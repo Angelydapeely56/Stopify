@@ -205,7 +205,7 @@ impl Listening {
                 if let Some(p) = self.plays.back_mut() {
                     p.skipped = true;
                 }
-                self.page.invalidate();
+                self.page.invalidate_stats();
                 self.checkpoint();
             }
         }
@@ -232,11 +232,12 @@ impl Listening {
         if self.active.is_none() {
             let p = Play::new(track, state);
             self.send(journal::Change::Start(Box::new(p.clone())));
-            if self.plays.len() >= KEEP {
+            let evicted = self.plays.len() >= KEEP;
+            if evicted {
                 self.plays.pop_front();
             }
             self.plays.push_back(p);
-            self.page.invalidate();
+            self.page.appended(&self.plays, evicted);
             self.active = Some(Active { generation: state.playback_generation, sample: None, saved_ms: 0 });
         }
         if let (Some(a), Some(p)) = (&mut self.active, self.plays.back_mut()) {

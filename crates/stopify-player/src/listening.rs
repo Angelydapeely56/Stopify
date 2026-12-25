@@ -72,24 +72,40 @@ impl Listening {
         self.recent = recent.into_iter().take(HISTORY_LIMIT).collect();
     }
 
-    pub(super) fn order(&self, tracks: &[Track], first: usize) -> Vec<usize> {
-        let mut order = shuffle_with_seed(tracks.len(), first, time_seed(first));
+    pub(super) fn reorder(&self, tracks: &[Track], order: &mut [usize]) {
         if order.len() < 3 {
-            return order;
+            return;
         }
+        let seed = time_seed(order[0]);
+        shuffle_with_seed(&mut order[1..], seed);
         match self.mode {
             ShuffleMode::Random => {}
-            ShuffleMode::Balanced => balance(tracks, &mut order),
-            ShuffleMode::Fresh => {
-                // Stable sort preserves the random order inside each recency tier.
-                let mut rank = HashMap::new();
+            ShuffleMode::Balanced => balance(tracks, order),
+            ShuffleMode::Fresh if !self.recent.is_empty() => {
+                // Partition in one pass. Most songs in a large library have no
+                // recent play and keep their random order without a full sort.
+                let mut rank = HashMap::with_capacity(self.recent.len());
                 for (i, uri) in self.recent.iter().enumerate() {
                     rank.entry(uri.as_str()).or_insert(HISTORY_LIMIT - i);
                 }
-                order[1..].sort_by_key(|&i| rank.get(tracks[i].uri.as_str()).copied().unwrap_or(0));
+                let mut recent = Vec::new();
+                let mut dest = 1;
+                for i in 1..order.len() {
+                    let index = order[i];
+                    if let Some(&age) = rank.get(tracks[index].uri.as_str()) {
+                        recent.push((age, index));
+                    } else {
+                        order[dest] = index;
+                        dest += 1;
+                    }
+                }
+                recent.sort_by_key(|&(age, _)| age);
+                for (slot, (_, index)) in order[dest..].iter_mut().zip(recent) {
+                    *slot = index;
+                }
             }
+            ShuffleMode::Fresh => {}
         }
-        order
     }
 }
 
@@ -349,7 +365,7 @@ impl Sessions {
         self.undo = None;
     }
 
-    pub(super) fn info(&self) -> Arc<Vec<SessionInfo>> {
+    fn info(&self) -> Arc<Vec<SessionInfo>> {
         Arc::new(self.saved.iter().map(|s| s.info.clone()).collect())
     }
 
@@ -394,12 +410,14 @@ impl Engine {
             }
             self.sessions.writer = Writer::new(path);
         }
+        self.state.sessions = self.sessions.info();
         self.sync_queue_state();
         self.publish();
     }
 
     pub(super) fn clear_sessions(&mut self) {
         self.sessions.saved.clear();
+        self.state.sessions = self.sessions.info();
         self.sessions.undo = None;
         self.queue.listening.played.clear();
         self.queue.listening.audible = None;
@@ -536,6 +554,7 @@ impl Engine {
         if !q.listening.history_disabled {
             self.sessions.saved.insert(0, entry);
             self.sessions.saved.truncate(SESSION_LIMIT);
+            self.state.sessions = self.sessions.info();
             self.sessions.save(q);
         }
     }
@@ -553,7 +572,7 @@ impl Engine {
     fn restore_session(&mut self, saved: Arc<Session>) {
         let saved = Arc::unwrap_or_clone(saved);
         let q = &mut self.queue;
-        q.set_context(saved.info.label, saved.uri, saved.tracks, saved.index);
+        q.replace_context(saved.info.label, saved.uri, saved.tracks, saved.index);
         q.shuffle = saved.shuffle;
         q.shuffle_order = saved.order;
         q.shuffle_pos = q
@@ -577,6 +596,7 @@ impl Engine {
         self.pending_seek = Some(saved.info.position_ms);
         self.auto_skips = 0;
         self.sessions.save(q);
+        self.state.sessions = self.sessions.info();
         self.sync_queue_state();
     }
 
@@ -728,7 +748,8 @@ mod tests {
             mode: ShuffleMode::Balanced,
             ..Default::default()
         };
-        let order = prefs.order(&tracks, 0);
+        let mut order: Vec<_> = (0..tracks.len()).collect();
+        prefs.reorder(&tracks, &mut order);
         assert!(order
             .windows(2)
             .all(|pair| tracks[pair[0]].artist_names != tracks[pair[1]].artist_names));
@@ -741,9 +762,94 @@ mod tests {
             tracks[2].uri.clone(),
             tracks[1].uri.clone(),
         ]);
-        let order = prefs.order(&tracks, 0);
+        prefs.reorder(&tracks, &mut order);
         assert_eq!(order[0], 0);
         assert_eq!(&order[3..], &[2, 1]);
+    }
+
+    #[test]
+    fn switching_styles_keeps_the_played_prefix_and_manual_queue() {
+        let (mut e, _) = engine();
+        e.apply_meta_command(PlayContext {
+            label: "large".into(),
+            uri: "spotify:playlist:large".into(),
+            tracks: (0..10_000).map(|i| track(&i.to_string())).collect(),
+            start: 12,
+        });
+        e.apply_meta_command(SetShuffle(true));
+        for _ in 0..10 {
+            e.queue.next_track(true);
+        }
+        e.apply_meta_command(PlayNext(track("manual")));
+        let prefix = e.queue.shuffle_order[..=e.queue.shuffle_pos].to_vec();
+        let storage = e.queue.shuffle_order.as_ptr();
+        let current = e.queue.context_index;
+        for mode in [
+            ShuffleMode::Balanced,
+            ShuffleMode::Fresh,
+            ShuffleMode::Random,
+        ] {
+            assert!(!e.apply_meta_command(SetShuffleMode(mode)));
+            assert_eq!(e.queue.context_index, current);
+            assert_eq!(&e.queue.shuffle_order[..=e.queue.shuffle_pos], &prefix);
+            assert_eq!(e.queue.shuffle_order.as_ptr(), storage);
+            assert_eq!(e.state.upcoming[0].track.title, "manual");
+            assert!(e
+                .state
+                .upcoming
+                .iter()
+                .skip(1)
+                .all(|item| match item.source {
+                    UpcomingSource::Context(index) => !prefix.contains(&index),
+                    _ => false,
+                }));
+            let mut all = e.queue.shuffle_order.clone();
+            all.sort_unstable();
+            assert!(all.into_iter().eq(0..10_000));
+        }
+    }
+
+    #[test]
+    fn session_metadata_is_shared_until_the_saved_list_changes() {
+        let (mut e, _) = engine();
+        e.apply_meta_command(playlist("one"));
+        e.apply_meta_command(playlist("two"));
+        let saved = e.state.sessions.clone();
+        assert_eq!(saved[0].label, "one");
+        e.apply_meta_command(AddToQueue(track("x")));
+        e.apply_meta_command(SetShuffle(true));
+        e.apply_meta_command(Next);
+        assert!(Arc::ptr_eq(&saved, &e.state.sessions));
+        e.apply_meta_command(playlist("three"));
+        assert!(!Arc::ptr_eq(&saved, &e.state.sessions));
+        assert_eq!(e.state.sessions[0].label, "two");
+        e.apply_meta_command(ClearSessions);
+        assert!(e.state.sessions.is_empty());
+    }
+
+    #[test]
+    fn borrowed_queue_lookups_follow_filtered_order_when_moving_and_picking() {
+        let mut q = QueueModel::new();
+        q.set_context(
+            "list".into(),
+            "spotify:playlist:l".into(),
+            vec![track("a"), track("b"), track("c"), track("d")],
+            0,
+        );
+        q.listening.snoozes.insert(track("b").uri, u64::MAX);
+        q.add_to_queue(track("x"));
+        q.append_autoplay(vec![track("z")]);
+        assert_eq!(
+            q.upcoming_refs()
+                .map(|(_, t)| t.title.as_str())
+                .collect::<Vec<_>>(),
+            ["x", "c", "d", "z"]
+        );
+        assert!(q.move_upcoming(1, 2));
+        assert!(!q.move_upcoming(0, 1));
+        assert_eq!(q.select_upcoming(1).unwrap().title, "d");
+        assert_eq!(q.select_upcoming(0).unwrap().title, "x");
+        assert_eq!(q.select_upcoming(1).unwrap().title, "z");
     }
 
     #[test]

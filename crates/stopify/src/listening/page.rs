@@ -1,5 +1,8 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Period {
@@ -52,11 +55,21 @@ struct Stats {
     skipped: Vec<(String, u64)>,
 }
 
-fn rank<K>(items: HashMap<K, (String, u64)>) -> Vec<(String, u64)> {
-    let mut entries: Vec<_> = items.into_values().collect();
-    entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    entries.truncate(5);
-    entries
+fn rank<K, S: Ord + Into<String>>(items: HashMap<K, (S, u64)>) -> Vec<(String, u64)> {
+    // The worst of the five retained results is at the top of the heap. Counts
+    // descend, with alphabetical labels breaking ties even at the cutoff.
+    let mut top = BinaryHeap::with_capacity(5);
+    for (label, count) in items.into_values() {
+        let entry = (Reverse(count), label);
+        if top.len() < 5 {
+            top.push(entry);
+        } else if let Some(mut last) = top.peek_mut() {
+            if entry < *last {
+                *last = entry;
+            }
+        }
+    }
+    top.into_sorted_vec().into_iter().map(|(Reverse(n), label)| (label.into(), n)).collect()
 }
 
 impl Stats {
@@ -82,10 +95,10 @@ impl Stats {
                 songs.entry(&p.uri).or_insert_with(song).1 += 1;
                 for artist in &p.artists {
                     let key = if artist.uri.is_empty() { &artist.name } else { &artist.uri };
-                    artists.entry(key).or_insert_with(|| (artist.name.clone(), 0)).1 += 1;
+                    artists.entry(key).or_insert((artist.name.as_str(), 0)).1 += 1;
                 }
                 if let Some(uri) = &p.playlist {
-                    playlists.entry(uri).or_insert_with(|| (p.source.clone(), 0)).1 += 1;
+                    playlists.entry(uri).or_insert((p.source.as_str(), 0)).1 += 1;
                 }
             }
         }
@@ -97,6 +110,39 @@ impl Stats {
     }
 }
 
+/// No index is needed in the default newest-first view. For an active filter,
+/// keep stable row numbers so evicting the oldest play never renumbers the rest.
+struct Matches {
+    needle: String,
+    day: Option<i64>,
+    first: usize,
+    rows: VecDeque<usize>,
+}
+
+impl Matches {
+    fn accepts(p: &Play, day: Option<i64>, needle: &str, scratch: &mut String) -> bool {
+        if day.is_some_and(|d| d != p.day) {
+            return false;
+        }
+        let mut contains = |s: &str| {
+            if !s.is_ascii() {
+                return s.to_lowercase().contains(needle);
+            }
+            // Reuse one buffer across the scan. Unicode keeps the original case
+            // conversion, including lowercase mappings that expand a character.
+            scratch.clear();
+            scratch.push_str(s);
+            scratch.make_ascii_lowercase();
+            scratch.contains(needle)
+        };
+        needle.is_empty() || contains(&p.title) || contains(&p.source) || p.artists.iter().any(|a| contains(&a.name))
+    }
+
+    fn index(&self, newest_first: usize) -> usize {
+        self.rows[self.rows.len() - 1 - newest_first] - self.first
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Page {
     stats_tab: bool,
@@ -105,7 +151,7 @@ pub(super) struct Page {
     stats: Option<(i64, Period, Stats)>,
     search: String,
     day: Option<i64>,
-    matches: Option<Vec<usize>>,
+    matches: Option<Matches>,
 }
 
 impl Page {
@@ -123,23 +169,49 @@ impl Page {
         self.stats = None;
     }
 
-    fn find(&self, log: &VecDeque<Play>) -> Vec<usize> {
+    pub(super) fn invalidate_stats(&mut self) {
+        self.stats = None;
+    }
+
+    pub(super) fn appended(&mut self, log: &VecDeque<Play>, evicted: bool) {
+        self.invalidate_stats();
+        let Some(hits) = &mut self.matches else {
+            return;
+        };
+        if evicted {
+            if hits.rows.front() == Some(&hits.first) {
+                hits.rows.pop_front();
+            }
+            hits.first += 1;
+        }
+        if let Some(p) = log.back() {
+            if Matches::accepts(p, hits.day, &hits.needle, &mut String::new()) {
+                hits.rows.push_back(hits.first + log.len() - 1);
+            }
+        }
+    }
+
+    fn filter(&mut self, log: &VecDeque<Play>) {
         let needle = self.search.trim().to_lowercase();
-        let contains = |s: &str| s.to_lowercase().contains(&needle);
-        log.iter()
-            .enumerate()
-            .rev()
-            .filter_map(|(i, play)| {
-                if self.day.is_some_and(|day| day != play.day) {
-                    return None;
+        if needle.is_empty() && self.day.is_none() {
+            self.matches = None;
+            return;
+        }
+        let day = self.day;
+        let mut scratch = String::new();
+        let mut accepts = |p: &Play| Matches::accepts(p, day, &needle, &mut scratch);
+        if let Some(hits) = &mut self.matches {
+            if hits.day == day && needle.contains(&hits.needle) {
+                // Extending a query cannot bring back any previous non-matches.
+                if hits.needle != needle {
+                    hits.rows.retain(|&i| accepts(&log[i - hits.first]));
+                    hits.needle = needle;
                 }
-                (needle.is_empty()
-                    || contains(&play.title)
-                    || contains(&play.source)
-                    || play.artists.iter().any(|a| contains(&a.name)))
-                .then_some(i)
-            })
-            .collect()
+                return;
+            }
+        }
+        let rows = log.iter().enumerate().filter_map(|(i, p)| accepts(p).then_some(i)).collect();
+        self.matches = Some(Matches { needle, day, first: 0, rows });
     }
 
     fn timeline(&mut self, ui: &mut Ui, log: &VecDeque<Play>, editing: &mut bool) -> Option<Track> {
@@ -148,24 +220,23 @@ impl Page {
         let r = ui.add(TextEdit::new(&mut self.search).search().hint(hint).width(w));
         *editing |= r.focused;
         ui.ctx.access_label(r.id, hint);
-        if r.changed() {
-            self.matches = None;
-        }
+        let mut changed = r.changed();
         if let Some(day) = self.day {
             if action(ui, &date(day), Icon::Close, false) {
                 self.day = None;
-                self.matches = None;
+                changed = true;
             }
         }
-        if self.matches.is_none() {
-            self.matches = Some(self.find(log));
+        if changed || (self.matches.is_none() && (self.day.is_some() || !self.search.trim().is_empty())) {
+            self.filter(log);
         }
-        let indices = self.matches.as_ref()?;
-        if indices.is_empty() {
+        let count = self.matches.as_ref().map_or(log.len(), |hits| hits.rows.len());
+        if count == 0 {
             para(ui, tr("No matching plays. Try another song, artist or source."));
         }
-        for (n, a) in cells(ui, indices.len(), 1, vec2(0., 4.), 60.) {
-            let p = &log[indices[n]];
+        for (n, a) in cells(ui, count, 1, vec2(0., 4.), 60.) {
+            let index = self.matches.as_ref().map_or(count - 1 - n, |hits| hits.index(n));
+            let p = &log[index];
             let time = format!("{:02}:{:02}", p.minute / 60, p.minute % 60);
             let day = date(p.day);
             let detail = format!("{} · {}", p.artist_names(), p.source);
@@ -357,6 +428,59 @@ impl Desk {
 mod tests {
     use super::*;
 
+    fn song(title: &str, day: i64) -> Play {
+        let mut p = Play::new(&Track { title: title.into(), ..Track::default() }, &PlayerState::default());
+        p.day = day;
+        p.source = "Library".into();
+        p
+    }
+
+    fn results(page: &mut Page, log: &VecDeque<Play>, needle: &str) -> Vec<usize> {
+        page.search = needle.into();
+        page.filter(log);
+        let hits = page.matches.as_ref().unwrap();
+        (0..hits.rows.len()).map(|i| hits.index(i)).collect()
+    }
+
+    #[test]
+    fn incremental_matches_survive_edits_dates_additions_and_eviction() {
+        let mut log = VecDeque::from([song("Étude", 1), song("Sky", 2), song("STUDY", 2)]);
+        let mut page = Page::default();
+        page.filter(&log);
+        assert!(page.matches.is_none());
+        assert_eq!(results(&mut page, &log, "tu"), [2, 0]);
+        log.push_back(song("Study 2", 2));
+        page.appended(&log, false);
+        assert_eq!(results(&mut page, &log, "TUD"), [3, 2, 0]);
+        for (title, expected) in [("Sky", vec![2, 1]), ("Étude", vec![3, 1, 0])] {
+            log.pop_front();
+            log.push_back(song(title, 3));
+            page.appended(&log, true);
+            assert_eq!(results(&mut page, &log, "tud"), expected);
+        }
+        assert_eq!(results(&mut page, &log, "study"), [1, 0]);
+        assert_eq!(results(&mut page, &log, "T"), [3, 1, 0]);
+        assert_eq!(results(&mut page, &log, " ÉT "), [3]);
+        assert!(results(&mut page, &log, "études").is_empty());
+        page.day = Some(2);
+        assert_eq!(results(&mut page, &log, "library"), [1, 0]);
+        assert_eq!(results(&mut page, &log, ""), [1, 0]);
+        page.day = None;
+        page.filter(&log);
+        assert!(page.matches.is_none());
+    }
+
+    #[test]
+    fn ranking_matches_full_sort_including_ties_at_fifth_place() {
+        for size in [0, 3, 5, 6, 10_000] {
+            let items: HashMap<_, _> = (0..size).map(|i| (i, (format!("Artist {i}"), (i * 7) % 11))).collect();
+            let mut expected: Vec<_> = items.values().cloned().collect();
+            expected.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            expected.truncate(5);
+            assert_eq!(rank(items), expected);
+        }
+    }
+
     #[test]
     fn calendar_boundaries_search_and_favorites_ignore_skips() {
         let today = days_from_civil(2024, 1, 1);
@@ -391,8 +515,10 @@ mod tests {
         assert_eq!(stats.artists[0], ("Player".into(), 1));
         assert_eq!(stats.playlists[0], ("Morning walk".into(), 1));
         for query in ["ÉTud", "play", "WALK"] {
-            let page = Page { day: Some(today), search: query.into(), ..Page::default() };
-            assert_eq!(page.find(&log), [2, 1]);
+            let mut page = Page { day: Some(today), search: query.into(), ..Page::default() };
+            page.filter(&log);
+            let hits = page.matches.as_ref().unwrap();
+            assert_eq!([hits.index(0), hits.index(1)], [2, 1]);
         }
     }
 }
