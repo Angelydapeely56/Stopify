@@ -643,6 +643,9 @@ pub struct Extras {
     pub close_behavior: CloseBehavior,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<WindowBounds>,
+    /// Version the listener dismissed from the sidebar update banner.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dismissed_update: String,
     pub plain: bool,
     pub output: Option<String>,
     pub audio_quality: AudioQuality,

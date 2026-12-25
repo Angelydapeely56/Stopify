@@ -353,7 +353,15 @@ impl Desk {
             right(ui, sub(c, 40., 0., w - 76., 36.), tr(sort), 14., Weight::Regular, MUTED)
         }
         self.sort_button(ui, sub(c, w - 32., 2., 32., 32.), tr("Sort and view"));
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 40.), max: a.max }, false)
+        let bottom = self.update_banner(ui, a);
+        self.items(
+            ui,
+            Rect {
+                min: vec2(a.left(), a.top() + y + 40.),
+                max: vec2(a.max.x, a.max.y - bottom),
+            },
+            false,
+        )
     }
     fn spotify_rail(&mut self, ui: &mut Ui) {
         let a = ui.available();

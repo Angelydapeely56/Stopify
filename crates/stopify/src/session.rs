@@ -367,6 +367,7 @@ impl Desk {
         }
         if !cfg!(test) {
             d.jobs.dj_access();
+            d.updater.check_quiet();
         }
         for r in [
             Route::home(),

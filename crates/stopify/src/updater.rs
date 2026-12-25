@@ -678,6 +678,9 @@ pub struct Updater {
     #[cfg(all(test, feature = "lab"))]
     pub(crate) simulated_update: Option<bool>,
     check_rx: Option<Receiver<Result<Option<UpdateRelease>, String>>>,
+    quiet_check: bool,
+    /// Release found by a silent check; shown as a dismissible sidebar button without opening the sheet.
+    available: Option<UpdateRelease>,
     offer: Option<UpdateRelease>,
     transfer: Option<Transfer>,
     ready: Option<StagedUpdate>,
@@ -696,6 +699,8 @@ impl Default for Updater {
             #[cfg(all(test, feature = "lab"))]
             simulated_update: None,
             check_rx: None,
+            quiet_check: false,
+            available: None,
             offer: None,
             transfer: None,
             ready: None,
@@ -718,11 +723,44 @@ impl Drop for Updater {
 }
 
 impl Updater {
-    /// Only contact GitHub when the listener asks from Settings.
-    pub fn check_now(&mut self) {
-        if self.checking() || self.offer.is_some() || self.transfer.is_some() || self.restarting {
+    /// Quietly checks GitHub Releases once on startup. Never auto-downloads or pops open a modal;
+    /// if a newer release exists, it surfaces as a dismissible button in the sidebar.
+    pub fn check_quiet(&mut self) {
+        if self.checking() || self.offer.is_some() || self.available.is_some() || self.transfer.is_some() || self.restarting {
             return;
         }
+        self.quiet_check = true;
+        let (tx, rx) = mpsc::channel();
+        self.check_rx = Some(rx);
+        std::thread::spawn(move || {
+            prune_previous();
+            let _ = tx.send(fetch_latest());
+        });
+    }
+
+    /// Manual check triggered from Settings. Opens the update sheet if a newer release exists.
+    pub fn check_now(&mut self) {
+        if self.offer.is_some() || self.transfer.is_some() || self.restarting {
+            return;
+        }
+        if let Some(release) = self.available.clone() {
+            self.status = tf(
+                "Update available: Stopify {version}",
+                &[("version", &release.version)],
+            );
+            self.offer = Some(release);
+            self.opened = 0.;
+            self.closing_at = None;
+            self.failed = None;
+            self.ready = None;
+            return;
+        }
+        if self.checking() {
+            self.quiet_check = false;
+            self.status = tr("Checking for updates…").into();
+            return;
+        }
+        self.quiet_check = false;
         self.failed = None;
         self.status = tr("Checking for updates…").into();
         let (tx, rx) = mpsc::channel();
@@ -739,6 +777,33 @@ impl Updater {
             prune_previous();
             let _ = tx.send(fetch_latest());
         });
+    }
+
+    /// Version to display in the sidebar update button, unless dismissed or already open.
+    pub fn banner_version(&self, dismissed: &str) -> Option<&str> {
+        if self.offer.is_some() || self.transfer.is_some() || self.ready.is_some() || self.restarting {
+            return None;
+        }
+        self.available
+            .as_ref()
+            .map(|r| r.version.as_str())
+            .filter(|v| *v != dismissed)
+    }
+
+    /// Opens the interactive update sheet for a previously discovered release (never auto-downloads).
+    pub fn open_offer(&mut self, now: f64) {
+        let Some(release) = self.available.clone() else {
+            return;
+        };
+        self.status = tf(
+            "Update available: Stopify {version}",
+            &[("version", &release.version)],
+        );
+        self.offer = Some(release);
+        self.opened = now;
+        self.closing_at = None;
+        self.failed = None;
+        self.ready = None;
     }
 
     pub fn visible(&self) -> bool {
@@ -772,8 +837,8 @@ impl Updater {
         if self.failed.is_some() {
             return tr("Couldn’t update. Try again.").into();
         }
-        if let Some(r) = &self.offer {
-            if self.closing_at.is_none() {
+        if let Some(r) = self.offer.as_ref().or(self.available.as_ref()) {
+            if self.closing_at.is_none() || self.offer.is_none() {
                 return tf(
                     "Update available: Stopify {version}",
                     &[("version", &r.version)],
@@ -834,25 +899,34 @@ impl Updater {
                 None => ctx.request_repaint_after(Duration::from_millis(120)),
                 Some(result) => {
                     self.check_rx = None;
+                    let quiet = std::mem::take(&mut self.quiet_check);
                     match result {
                         Ok(Ok(Some(release))) => {
                             self.status = tf(
                                 "Update available: Stopify {version}",
                                 &[("version", &release.version)],
                             );
-                            self.offer = Some(release);
-                            self.opened = now;
-                            self.closing_at = None;
-                            self.failed = None;
-                            self.ready = None;
+                            self.available = Some(release.clone());
+                            if !quiet {
+                                self.offer = Some(release);
+                                self.opened = now;
+                                self.closing_at = None;
+                                self.failed = None;
+                                self.ready = None;
+                            }
                         }
                         Ok(Ok(None)) => {
-                            self.status = tr("No new updates").into();
-                            ctx.toast(Some(Icon::Check), &self.status);
+                            self.available = None;
+                            if !quiet {
+                                self.status = tr("No new updates").into();
+                                ctx.toast(Some(Icon::Check), &self.status);
+                            }
                         }
                         Ok(Err(_)) | Err(_) => {
-                            self.status = tr("Couldn’t check for updates").into();
-                            ctx.toast(Some(Icon::Warning), &self.status);
+                            if !quiet {
+                                self.status = tr("Couldn’t check for updates").into();
+                                ctx.toast(Some(Icon::Warning), &self.status);
+                            }
                         }
                     }
                 }
@@ -1467,6 +1541,26 @@ mod tests {
         assert!(!version_newer("v0.2.0", "0.2.0"));
         assert!(!version_newer("0.1.9", "0.2.0"));
         assert_eq!(parse_version("v1.2.3-beta"), (1, 2, 3));
+    }
+
+    #[test]
+    fn quiet_update_banner_respects_dismiss_and_manual_open() {
+        let mut up = Updater::default();
+        up.available = Some(UpdateRelease {
+            version: "9.0.0".into(),
+            asset: asset_name("9.0.0"),
+            size: 1000,
+            url: String::new(),
+            sha256: String::new(),
+        });
+        assert!(!up.visible(), "quiet discovery must not auto-open the sheet");
+        assert_eq!(up.banner_version(""), Some("9.0.0"));
+        assert_eq!(up.banner_version("9.0.0"), None, "dismissed version stays hidden");
+        assert_eq!(up.banner_version("8.0.0"), Some("9.0.0"), "newer version shows again");
+        up.open_offer(1.0);
+        assert!(up.visible());
+        assert_eq!(up.banner_version(""), None);
+        assert!(up.transfer.is_none(), "opening the offer must not auto-download");
     }
 
     #[test]

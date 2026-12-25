@@ -281,7 +281,60 @@ impl Desk {
             y += 46.
         }
         let kinds = self.kinds(ui, sub(a, 16., y, w, 28.));
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8. + kinds), max: a.max }, false)
+        let bottom = self.update_banner(ui, a);
+        self.items(
+            ui,
+            Rect {
+                min: vec2(a.left(), a.top() + y + 8. + kinds),
+                max: vec2(a.max.x, a.max.y - bottom),
+            },
+            false,
+        )
+    }
+    /// Dismissible update button pinned to the bottom of the library sidebar.
+    pub fn update_banner(&mut self, ui: &mut Ui, a: Rect) -> f32 {
+        let Some(version) = self
+            .updater
+            .banner_version(&self.extra.dismissed_update)
+            .map(str::to_owned)
+        else {
+            return 0.;
+        };
+        let card = sub(a, 14., a.height() - 52., (a.width() - 28.).max(80.), 40.);
+        let close_rect = Rect::from_center_size(vec2(card.right() - 18., card.center().y), Vec2::splat(26.));
+        let main_rect = Rect {
+            min: card.min,
+            max: vec2((close_rect.left() - 2.).max(card.left() + 40.), card.max.y),
+        };
+        let label = tf("Update to {version}", &[("version", &version)]);
+        let (r, h) = hit(ui, "sidebar-update", main_rect, &label);
+        let (cr, ch) = hit(ui, "sidebar-update-dismiss", close_rect, tr("Dismiss"));
+        let mut p = ui.painter();
+        p.fill(card, 12., accent_color().fade(0.14 + 0.08 * h));
+        p.stroke(card, 12., 1., accent_color().fade(0.32 + 0.18 * h));
+        p.icon(vec2(card.left() + 18., card.center().y), 16., Icon::Download, accent_color());
+        if ch > 0.01 {
+            p.fill(close_rect, 8., Color::white(0.12 * ch));
+        }
+        p.icon(close_rect.center(), 13., Icon::Close, muted_color().lerp(WHITE, ch));
+        drop(p);
+        text(
+            ui,
+            rect(card.left() + 34., card.top(), (main_rect.width() - 36.).max(20.), card.height()),
+            &label,
+            13.,
+            Weight::Semibold,
+            WHITE,
+        );
+        if cr.clicked() {
+            self.extra.dismissed_update = version;
+            self.save();
+            ui.ctx.request_repaint();
+        } else if r.clicked() {
+            self.updater.open_offer(ui.ctx.time);
+            ui.ctx.request_repaint();
+        }
+        58.
     }
     /// The search field of the library alone.
     pub fn library_field(&mut self, ui: &mut Ui, a: Rect) {
