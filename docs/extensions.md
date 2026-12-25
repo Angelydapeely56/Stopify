@@ -85,7 +85,7 @@ Three more come with the app: [Skip explicit songs](../crates/stopify/src/extens
 - There is no web page, so `document`, HTML and React don't exist. Use `Stopify.settings` and
   `Stopify.ui.showModal` instead.
 - An extension that is busy for more than two seconds at a time is stopped.
-- If you add a permission later, turn the extension on again to allow it.
+- If you add a permission later, turn the extension off and on again to allow it.
 
 ## Extensions made for Spicetify
 
