@@ -789,7 +789,7 @@ impl Desk {
                 play(ui, "context", mid(0., z, z), on && self.audio.is_playing(), on && self.audio.audio_loading)
             };
             if pressed {
-                if on { self.toggle() } else { self.start(name, uri, &tracks(), 0) }
+                if on { self.toggle() } else { self.start_collection(name, uri, &tracks(), None) }
             }
             x = z + if flat { 20. } else { 14. };
             // Episodes have an order, and one song has nothing to shuffle.
@@ -800,8 +800,7 @@ impl Desk {
                     } else if flat && self.mixes(uri) {
                         self.request_mix_action(mixer::MixAction::ShuffleList(name.into(), uri.into(), tracks().into_owned(), ui.ctx.frame as usize % len), ui.ctx);
                     } else {
-                        self.start(name, uri, &tracks(), ui.ctx.frame as usize % len);
-                        self.player.set_shuffle(true);
+                        self.start_collection(name, uri, &tracks(), Some(ui.ctx.frame as usize % len));
                     }
                 }
                 x += if flat { step } else { 46. }

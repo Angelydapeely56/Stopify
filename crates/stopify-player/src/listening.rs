@@ -323,7 +323,8 @@ pub(super) struct Sessions {
 }
 
 pub(super) struct ReturnPoint {
-    track: Track,
+    /// None when Play Once was started with no existing song.
+    track: Option<Track>,
     position_ms: u64,
     paused: bool,
 }
@@ -408,30 +409,33 @@ impl Engine {
         self.publish();
     }
 
-    fn return_point(&self) -> Option<ReturnPoint> {
+    fn return_point(&self) -> ReturnPoint {
         let track = self
             .pending
             .as_ref()
-            .or(self.state.now_playing.as_ref())?
-            .clone();
-        let position_ms = self
-            .pending_seek
-            .or_else(|| self.player.as_ref().map(|p| p.position_ms()))
-            .unwrap_or(self.state.position_ms);
-        Some(ReturnPoint {
+            .or(self.state.now_playing.as_ref())
+            .cloned();
+        let position_ms = self.pending_seek.unwrap_or_else(|| {
+            if self.pending.is_some() {
+                0
+            } else {
+                self.player
+                    .as_ref()
+                    .map_or(self.state.position_ms, |p| p.position_ms())
+            }
+        });
+        ReturnPoint {
             track,
             position_ms,
-            paused: self.state.paused,
-        })
+            // A restored context is idle before the user presses Play.
+            paused: self.pending.is_none() && !self.state.playing && !self.state.audio_loading,
+        }
     }
 
     pub(super) fn play_once(&mut self, track: Track) -> bool {
         self.sessions.undo = None;
         if self.sessions.once.is_none() {
-            self.sessions.once = self.return_point();
-            if self.sessions.once.is_none() {
-                return self.apply_meta_command(PlayerCommand::PlayTrack(track));
-            }
+            self.sessions.once = Some(self.return_point());
         }
         self.pending = Some(track);
         self.pending_seek = None;
@@ -442,17 +446,42 @@ impl Engine {
     }
 
     pub(super) fn finish_once(&mut self) -> bool {
-        let Some(point) = self.sessions.once.take() else {
+        let Some(mut point) = self.sessions.once.take() else {
             return false;
         };
         self.auto_skips = 0;
         self.pending_auto = false;
+        let Some(mut track) = point.track else {
+            self.pending = None;
+            self.pending_seek = None;
+            self.state.now_playing = None;
+            self.state.duration_ms = 0;
+            self.state.position_ms = 0;
+            self.state.playing = false;
+            self.state.paused = false;
+            self.state.audio_loading = false;
+            self.state.ab_repeat.clear();
+            self.state.ab_repeat_available = false;
+            self.sync_queue_state();
+            self.publish();
+            return true;
+        };
+        // The interrupted song may have been snoozed during the detour.
+        if self.queue.listening.is_snoozed(&track.uri) {
+            if let Some(next) = self.queue.next_track(true) {
+                track = next;
+                point.position_ms = 0;
+            } else {
+                point.paused = true;
+            }
+        }
         self.pending_seek = Some(point.position_ms);
-        if point.paused {
+        if point.paused || (self.sleep_at_end && self.player.is_none() && !self.state.audio_loading)
+        {
             self.pending = None;
             self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
-            self.state.duration_ms = point.track.duration_ms;
-            self.state.now_playing = Some(point.track);
+            self.state.duration_ms = track.duration_ms;
+            self.state.now_playing = Some(track);
             self.state.from_context = self.queue.from_context();
             self.state.position_ms = point.position_ms;
             self.state.paused = true;
@@ -461,7 +490,7 @@ impl Engine {
             self.state.ab_repeat.clear();
             self.state.ab_repeat_available = false;
         } else {
-            self.pending = Some(point.track);
+            self.pending = Some(track);
         }
         self.sync_queue_state();
         self.publish();
@@ -472,17 +501,22 @@ impl Engine {
     /// into a checkpoint instead of deep-cloning thousands of catalog entries.
     pub(super) fn leave_context(&mut self) {
         self.sessions.undo = None;
-        let Some(point) = self.sessions.once.take().or_else(|| self.return_point()) else {
+        let point = self
+            .sessions
+            .once
+            .take()
+            .unwrap_or_else(|| self.return_point());
+        let Some(track) = point.track else {
             return;
         };
         let q = &mut self.queue;
-        if q.context_tracks.is_empty() || q.before_dj.is_some() || point.track.narration.is_some() {
+        if q.context_tracks.is_empty() || q.before_dj.is_some() || track.narration.is_some() {
             return;
         }
         let entry = Arc::new(Session {
             info: SessionInfo {
                 label: q.context_label.clone(),
-                track: point.track,
+                track,
                 position_ms: point.position_ms,
             },
             uri: q.context_uri.clone(),
@@ -577,6 +611,41 @@ impl Engine {
             }
             None => false,
         }
+    }
+
+    /// Resolve the snoozed URI against the actual selection on the playback
+    /// thread. The UI's most recent snapshot may already be one song behind.
+    pub(super) fn set_snoozes(&mut self, until: HashMap<String, u64>) -> bool {
+        let current = self.pending.as_ref().or(self.state.now_playing.as_ref());
+        let was_snoozed = current.is_some_and(|t| self.queue.listening.is_snoozed(&t.uri));
+        self.queue.listening.snoozes = until;
+        if !was_snoozed
+            && (self.state.playing || self.state.audio_loading || self.pending.is_some())
+            && current.is_some_and(|t| self.queue.listening.is_snoozed(&t.uri))
+        {
+            if !self.apply_meta_command(PlayerCommand::Next) {
+                self.park_paused(self.state.position_ms);
+                self.sync_queue_state();
+                self.publish();
+            }
+            return true;
+        }
+        self.sync_queue_state();
+        self.publish();
+        false
+    }
+
+    pub(super) fn park_paused(&mut self, position_ms: u64) {
+        self.pending = None;
+        self.pending_seek = (position_ms < self.state.duration_ms).then_some(position_ms);
+        self.transfer_sync = None;
+        self.state.position_ms = position_ms;
+        self.state.paused = true;
+        self.state.playing = false;
+        self.state.audio_loading = false;
+        self.state.ab_repeat.clear();
+        self.state.ab_repeat_available = false;
+        self.publish();
     }
 
     pub(super) fn change_output(&mut self, id: Option<String>, automatic: bool) -> bool {
@@ -765,6 +834,34 @@ mod tests {
         e.apply_meta_command(Next);
         assert_eq!(e.pending.take().unwrap().title, "a");
         assert_eq!(e.queue.next_track(true).unwrap().title, "c");
+    }
+
+    #[test]
+    fn once_respects_idle_playback_and_empty_or_newly_snoozed_return_points() {
+        let (mut e, _) = engine();
+        assert!(e.apply_meta_command(PlayOnce(track("empty"))));
+        assert!(!e.can_autoplay());
+        assert!(e.finish_once());
+        assert!(e.pending.is_none() && e.state.now_playing.is_none());
+
+        e.apply_meta_command(playlist("one"));
+        e.state.now_playing = e.pending.take();
+        e.state.position_ms = 4_000;
+        e.apply_meta_command(PlayOnce(track("x")));
+        e.state.now_playing = e.pending.take();
+        e.state.playing = true;
+        e.finish_once();
+        assert!(e.state.paused && e.pending.is_none());
+        assert_eq!(e.pending_seek, Some(4_000));
+
+        e.state.playing = true;
+        e.state.paused = false;
+        e.apply_meta_command(PlayOnce(track("x")));
+        e.state.now_playing = e.pending.take();
+        e.apply_meta_command(SetSnoozes([(track("a").uri, u64::MAX)].into()));
+        e.finish_once();
+        assert_eq!(e.pending.unwrap().title, "b");
+        assert_eq!(e.pending_seek, Some(0));
     }
 
     #[test]

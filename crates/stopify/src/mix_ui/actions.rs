@@ -39,8 +39,7 @@ impl Desk {
         match action {
             MixAction::Shuffle => self.player.set_shuffle(true),
             MixAction::ShuffleList(name, uri, tracks, at) => {
-                self.start(&name, &uri, &tracks, at);
-                self.player.set_shuffle(true);
+                self.start_collection(&name, &uri, &tracks, Some(at));
             }
             MixAction::Toggle(list) => {
                 if self.mixer.editor.as_ref().is_some_and(|e| e.list == list) {

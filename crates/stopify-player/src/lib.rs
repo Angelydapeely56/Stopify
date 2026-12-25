@@ -261,6 +261,8 @@ pub enum PlayerCommand {
     SetPauseOnDisconnect(bool),
     /// Temporary multiplier, independent of the user's saved volume.
     SetSleepGain(f32),
+    /// Let the current song play to its natural end without a handover.
+    SleepAtEnd(bool),
     /// Track URI to expiration in Unix seconds.
     SetSnoozes(HashMap<String, u64>),
     /// Most recent first.
@@ -1173,6 +1175,7 @@ struct Engine {
     pause_on_disconnect: bool,
     reopening_output: bool,
     sleep_gain: f32,
+    sleep_at_end: bool,
     output: Option<String>,
     shared: Arc<Mutex<Arc<PlayerState>>>,
     rx: Receiver<PlayerCommand>,
@@ -1220,6 +1223,7 @@ impl Engine {
             pause_on_disconnect: false,
             reopening_output: false,
             sleep_gain: 1.,
+            sleep_at_end: false,
             shared,
             rx,
             loader,
@@ -1247,7 +1251,8 @@ impl Engine {
     }
 
     fn can_autoplay(&self) -> bool {
-        self.sessions.once.is_none() && self.queue.before_dj.is_none() && self.queue.auto_advance && self.queue.repeat == RepeatMode::Off
+        !self.sleep_at_end && self.sessions.once.is_none() && self.queue.before_dj.is_none()
+            && self.queue.auto_advance && self.queue.repeat == RepeatMode::Off
     }
 
     /// Playback context used for autoplay resolution: the real context URI,
@@ -1366,7 +1371,7 @@ impl Engine {
                 }
             }
         }
-        if self.pending.is_some() || self.stop_requested {
+        if self.pending.is_some() || self.stop_requested || self.state.paused {
             return true;
         }
         self.state.audio_loading = false;
@@ -1384,6 +1389,11 @@ impl Engine {
         loop {
             while let Ok(cmd) = self.rx.try_recv() {
                 match cmd {
+                    PlayerCommand::SetPaused(true) | PlayerCommand::TogglePause => {
+                        self.autoplay = None;
+                        self.park_paused(self.state.position_ms);
+                        return None;
+                    }
                     PlayerCommand::Stop => {
                         self.pending = None;
                         self.pending_seek = None;
@@ -1399,7 +1409,6 @@ impl Engine {
                         self.publish();
                         return None;
                     }
-                    PlayerCommand::TogglePause => {}
                     other => {
                         let changes = self.apply_meta_command(other);
                         if changes {
@@ -1516,7 +1525,7 @@ impl Engine {
     /// How long the player bar shows for a song: cut at the point where a mix takes over, so
     /// the outgoing song's scale ends when the incoming one starts, while its tail blends under.
     fn display_duration(&self, track: &Track, full: u64) -> u64 {
-        if full == 0 || self.sessions.once.is_some() || self.state.ab_repeat != AbRepeat::Off
+        if full == 0 || self.sleep_at_end || self.sessions.once.is_some() || self.state.ab_repeat != AbRepeat::Off
             || !self.queue.current_track().is_some_and(|c| c.uri == track.uri) {
             return full;
         }
@@ -1631,7 +1640,7 @@ impl Engine {
             return;
         }
         let wanted = self.state.now_playing.as_ref()
-            .filter(|_| self.state.ab_repeat == AbRepeat::Off && self.sessions.once.is_none())
+            .filter(|_| !self.sleep_at_end && self.state.ab_repeat == AbRepeat::Off && self.sessions.once.is_none())
             .and_then(|current| self.queue.next_transition(current))
             // At `leave_ms` itself the output is just about to begin. A gapless song waits for the
             // last sample, which may come later than the catalog says.
@@ -2100,11 +2109,7 @@ impl Engine {
             PlayerCommand::SetSessionFile(path) => self.set_session_file(path),
             PlayerCommand::ClearSessions => self.clear_sessions(),
             PlayerCommand::SetRecentTracks(uris) => self.queue.listening.set_recent(uris),
-            PlayerCommand::SetSnoozes(until) => {
-                self.queue.listening.snoozes = until;
-                self.sync_queue_state();
-                self.publish();
-            }
+            PlayerCommand::SetSnoozes(until) => return self.set_snoozes(until),
             PlayerCommand::SetSmartCrossfade(on) => self.queue.listening.smart_crossfade = on,
             PlayerCommand::SetPauseOnDisconnect(on) => {
                 stopify_audio::playback::protect_output(on);
@@ -2115,6 +2120,10 @@ impl Engine {
                 if let Some(player) = &self.player {
                     player.set_volume(self.state.volume * self.sleep_gain);
                 }
+            }
+            PlayerCommand::SleepAtEnd(on) => {
+                self.sleep_at_end = on;
+                if self.refresh_duration() { self.publish(); }
             }
             PlayerCommand::SetShuffleMode(mode) => {
                 if mode != self.queue.listening.mode {
@@ -2449,7 +2458,8 @@ impl Engine {
                     }
                     PlayerCommand::SeekMs(ms) => {
                         let target = self.state.ab_repeat.seek_target(ms.min(self.state.duration_ms).min(duration_ms));
-                        if target == self.state.duration_ms && target < duration_ms && self.state.ab_repeat == AbRepeat::Off {
+                        if !self.sleep_at_end && self.sessions.once.is_none() && target == self.state.duration_ms
+                            && target < duration_ms && self.state.ab_repeat == AbRepeat::Off {
                             if let Some((_, blend)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_blend(t)) {
                                 if let Some(next) = self.queue.next_track(true) {
                                     self.pending = Some(next);
@@ -2579,7 +2589,7 @@ impl Engine {
                 }
                 self.publish();
             }
-            if let Some(target) = self.state.ab_repeat.loop_target(pos, duration_ms, self.state.is_playing(), finished) {
+            if let Some(target) = self.state.ab_repeat.loop_target(pos, duration_ms, self.state.is_playing() && !self.sleep_at_end, finished) {
                 if player.stream_error().is_none() && player.seek_ms(target).is_ok() {
                     player.resume();
                     self.state.position_ms = target;
@@ -2619,6 +2629,16 @@ impl Engine {
                     self.state.finished_serial = self.state.finished_serial.wrapping_add(1);
                     self.player = None;
                     self.finish_once();
+                    self.sleep_at_end = false;
+                    return;
+                }
+                // The UI can be asleep or minimized. Prevent repeat or the next
+                // song from starting even if it misses the last progress update.
+                if self.sleep_at_end {
+                    self.sleep_at_end = false;
+                    self.state.finished_serial = self.state.finished_serial.wrapping_add(1);
+                    self.player = None;
+                    self.park_paused(duration_ms);
                     return;
                 }
                 // Repeat-one restarts in place.
@@ -2669,7 +2689,7 @@ impl Engine {
                             }
                         }
                     }
-                    if self.pending.is_some() || self.stop_requested {
+                    if self.pending.is_some() || self.stop_requested || self.state.paused {
                         return;
                     }
                     self.state.audio_loading = false;
@@ -2695,7 +2715,8 @@ impl Engine {
                 self.state.duration_ms = duration_ms;
                 changed = true;
             } else if pos < self.state.duration_ms && self.state.duration_ms == duration_ms
-                && !self.queue.blends.is_empty() && self.state.ab_repeat == AbRepeat::Off && self.sessions.once.is_none()
+                && !self.sleep_at_end && !self.queue.blends.is_empty()
+                && self.state.ab_repeat == AbRepeat::Off && self.sessions.once.is_none()
             {
                 if let Some((_, b)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_blend(t)) {
                     if pos <= b.leave_ms && b.leave_ms < duration_ms {
@@ -2709,7 +2730,7 @@ impl Engine {
             }
             // Wait out rapid skips, then warm the next track early enough to
             // cover slower links (especially Linux/WSL) before this one ends.
-            if !warmed && self.state.playing && self.queue.auto_advance
+            if !warmed && !self.sleep_at_end && self.state.playing && self.queue.auto_advance
                 && self.queue.repeat != RepeatMode::Track
                 && (pos >= 1500 || duration_ms.saturating_sub(pos) <= 12000) {
                 warmed = true;
@@ -3256,6 +3277,27 @@ mod blends {
     }
 
     #[test]
+    fn sleep_at_end_prevents_handover_and_repeat_without_a_ui_tick() {
+        let (player, tracks) = play(0);
+        player.send(mix(&tracks[..2]));
+        let before = until(&player, "shortened song", |s| s.duration_ms == 1500);
+        player.send(PlayerCommand::SleepAtEnd(true));
+        until(&player, "restored full length", |s| s.duration_ms == 3000);
+        player.send(PlayerCommand::SleepAtEnd(false));
+        until(&player, "re-enabled mix", |s| s.duration_ms == 1500);
+        player.send(PlayerCommand::SleepAtEnd(true));
+        player.send(PlayerCommand::SetTransitions { gapless: true, crossfade_ms: 1000 });
+        player.set_repeat(RepeatMode::Track);
+        player.seek_ms(2850);
+        let after = until(&player, "sleep at EOF", |s| s.paused && !s.playing);
+        assert_eq!(after.finished_serial, before.finished_serial + 1);
+        assert_eq!(title(&after), "a");
+        assert_eq!(after.position_ms, 3000);
+        assert_eq!(after.upcoming[0].track.title, "b");
+        assert_eq!(after.repeat, RepeatMode::Track);
+    }
+
+    #[test]
     fn routing_a_paused_player_does_not_resume_or_count_another_play() {
         let (player, _) = play(0);
         player.seek_ms(700);
@@ -3563,6 +3605,38 @@ mod blends {
         assert!(engine.stop_requested && engine.pending.is_none());
         engine.release_load(None);
         assert!(load.is_done());
+    }
+
+    #[test]
+    fn a_snooze_only_advances_the_song_that_is_actually_loading() {
+        let (mut engine, tx, load) = loading();
+        tx.send(PlayerCommand::SetSnoozes([(track("a").uri, u64::MAX)].into())).unwrap();
+        assert!(engine.wait_for_load(&load).is_none());
+        assert_eq!(engine.pending.unwrap().title, "b");
+
+        let (mut engine, tx, load) = loading();
+        tx.send(PlayerCommand::Next).unwrap();
+        tx.send(PlayerCommand::SetSnoozes([(track("a").uri, u64::MAX)].into())).unwrap();
+        assert!(engine.wait_for_load(&load).is_none());
+        assert_eq!(engine.pending.unwrap().title, "b");
+        assert_eq!(engine.state.skip_serial, 1);
+    }
+
+    #[test]
+    fn explicit_pause_interrupts_both_song_and_autoplay_waits() {
+        let (mut e, tx, load) = loading();
+        tx.send(PlayerCommand::SetPaused(true)).unwrap();
+        assert!(e.wait_for_load(&load).is_none());
+        assert!(e.state.paused && !e.state.audio_loading && e.pending.is_none());
+
+        let (mut e, tx) = engine();
+        let (_keep, rx) = mpsc::channel();
+        e.autoplay = Some(AutoplayJob { key: ("context".into(), "song".into()), rx });
+        e.state.audio_loading = true;
+        tx.send(PlayerCommand::SetPaused(true)).unwrap();
+        assert!(e.wait_for_autoplay().is_none());
+        assert!(e.state.paused && !e.state.audio_loading && e.pending.is_none());
+        assert!(e.autoplay.is_none());
     }
 
     #[test]

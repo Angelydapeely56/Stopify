@@ -18,6 +18,7 @@ pub struct Preferences {
 pub struct View {
     output_loss: u64,
     sleep_gain: Option<f32>,
+    pub sleep_end: Option<u64>,
     theme_checked: Option<Instant>,
     automatic: Option<String>,
     sessions_open: bool,
@@ -115,6 +116,14 @@ fn fade_gain(remaining_ms: u64) -> f32 {
 
 impl Desk {
     pub fn apply_sleep_fade(&mut self) {
+        // Let the player handle EOF even when the UI is minimized. Connect
+        // devices continue to use the progress reported by the remote player.
+        let at_end = matches!(self.v.sleep, Some(SleepTimer::EndOfTrack { .. }))
+            && self.remote_target().is_none();
+        if at_end != self.v.everyday.sleep_end.is_some() {
+            self.v.everyday.sleep_end = at_end.then_some(self.local.finished_serial);
+            self.player.send(PlayerCommand::SleepAtEnd(at_end));
+        }
         let gain = if self.extra.everyday.no_sleep_fade || self.remote_target().is_some() {
             1.
         } else {
@@ -212,6 +221,27 @@ impl Desk {
             ctx.toast(Some(Icon::Info), tr("Nothing to undo"));
         }
     }
+    // Collection controls choose the first eligible song. Clicking a specific
+    // row still lets the listener play that song without removing its snooze.
+    pub fn start_collection(
+        &mut self,
+        label: &str,
+        uri: &str,
+        tracks: &[Track],
+        shuffle_at: Option<usize>,
+    ) {
+        let start = shuffle_at.unwrap_or(0).min(tracks.len().saturating_sub(1));
+        let Some(index) = (start..tracks.len())
+            .chain(0..start)
+            .find(|&i| !self.snoozed(&tracks[i]) && !self.track_blocked(&tracks[i]))
+        else {
+            return;
+        };
+        self.start(label, uri, tracks, index);
+        if shuffle_at.is_some() {
+            self.player.set_shuffle(true);
+        }
+    }
     pub fn snoozed(&self, track: &Track) -> bool {
         self.extra
             .everyday
@@ -236,16 +266,6 @@ impl Desk {
             .snoozes
             .insert(track.uri.clone(), (title, end));
         self.extra.everyday.send_snoozes(&self.player);
-        if self.remote_target().is_none()
-            && self.local.is_playing()
-            && self
-                .local
-                .now_playing
-                .as_ref()
-                .is_some_and(|t| t.uri == track.uri)
-        {
-            self.skip(1);
-        }
         self.save();
         ctx.toast(Some(Icon::Moon), tr("Song snoozed on this computer"));
     }
@@ -388,8 +408,9 @@ impl Desk {
         let a = row(ui, 34.);
         let w = a.width();
         let label = format!(
-            "{} · {}",
-            format!("{} {}", format_count(local.queued_count as u64), tr("queued")),
+            "{} {} · {}",
+            format_count(local.queued_count as u64),
+            tr("queued"),
             format_ms(local.queued_duration_ms)
         );
         text(
