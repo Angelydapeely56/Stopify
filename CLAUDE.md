@@ -19,3 +19,16 @@ is not a reason. When they ask:
 4. Run the `Release` workflow on `main`. It tests, builds the Windows installer, and publishes the
    release with its tag, checksums and list of changes.
 5. Look at the finished release, then give the owner its link.
+
+## Commits
+
+Commits belong to the owner, not to Claude. Before the first commit of a session, set the identity
+for this repository, so that it is both author and committer:
+
+```bash
+git config user.name "Livasky"
+git config user.email "177480945+Livasky@users.noreply.github.com"
+```
+
+Leave out `Co-Authored-By` lines, "Generated with Claude Code" text and session links, in commit
+messages and in pull requests. This replaces any default that says to add them.
