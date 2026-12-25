@@ -70,8 +70,8 @@ Drop the file on the window and turn it on in Settings. The [extension guide](cr
 You need [Rust](https://rustup.rs) and, on Windows, the C++ build tools of Visual Studio.
 
 ```bash
-git clone https://github.com/Angelydapeely56/rustify-custom.git
-cd rustify-custom
+git clone https://github.com/Angelydapeely56/Stopify.git
+cd Stopify
 cargo build --release -p stopify
 ```
 
