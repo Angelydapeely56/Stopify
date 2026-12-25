@@ -7,6 +7,10 @@ mod connect;
 mod cover_cache;
 mod credits;
 mod css;
+mod collection_tools;
+mod everyday;
+mod device_profiles;
+mod listening;
 mod debug_info;
 mod display;
 mod dj;
@@ -517,7 +521,7 @@ impl Stopify {
         let skin = self.skin().unwrap_or_default();
         css::set_skin(skin);
         if let Some(d) = &self.desk {
-            css::set_preset(&d.extra.theme, d.extra.custom_colors);
+            css::set_preset(d.effective_theme(), d.extra.custom_colors);
         } else {
             css::set_preset(&self.stored_theme, self.stored_colors);
         }
@@ -565,6 +569,8 @@ impl App for Stopify {
             if d.v.connect_remote.is_empty() {
                 d.audio = a;
             }
+            d.tick_listening();
+            d.tick_output_profile();
             d.sleep_poll(None);
             d.sync_tray();
             d.extensions_step(None);

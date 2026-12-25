@@ -188,6 +188,7 @@ impl Desk {
         let w = ui.available_width() - 2. * ROW_PAD;
         ScrollArea::new().id("next").content_width(w).fade(4., 12.).show(ui, |ui| {
             ui.spacing = 0.;
+            self.queue_tools(ui);
             if let Some(song) = self.audio.now_playing.clone() {
                 side_title(ui, tr("Now playing"), 42.);
                 let b = row(ui, ROW);
@@ -271,6 +272,7 @@ impl Desk {
     }
     /// Keeps the song that has just begun for the list of played ones.
     pub fn remember_played(&mut self) {
+        if self.extra.no_local_history || self.remote_target().is_some() { return; }
         let Some(t) = self.audio.now_playing.as_ref().filter(|t| self.audio.is_playing() && t.uri != self.v.played_last) else { return };
         self.v.played_last = t.uri.clone();
         if t.narration.is_some() || local_files::is_local_uri(&t.uri) || self.extra.played.first().is_some_and(|p| p.uri == t.uri) {

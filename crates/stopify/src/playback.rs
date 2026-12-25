@@ -315,6 +315,13 @@ impl Desk {
             )
         });
         ui.ctx.access_label(r.id, tr("Seek"));
+        if let Some(p) = r.pointer.filter(|_| r.hovered && !r.held && self.audio.duration_ms > 0) {
+            // Match the travel of the thumb in rust-glass, including its half-width.
+            let inset = if ui.ctx.theme.flat.is_some() { 6. } else { 37. * 0.52 * 0.5 };
+            let at = seek_hover_ms(p.x - r.rect.left(), r.rect.width(), inset, duration);
+            let anchor = rect(p.x, b.top(), 1., b.height());
+            tooltip(ui.ctx, r.id, anchor, &format_ms(at));
+        }
         if r.held {
             self.v.seek = Some(pos)
         }
@@ -332,14 +339,18 @@ impl Desk {
             Weight::Medium,
             MUTED,
         );
-        center(
-            ui,
-            sub(a, a.width() - pad, 0., pad, 32.),
-            &format_ms(duration),
-            12.,
-            Weight::Medium,
-            MUTED,
-        )
+        let time = sub(a, a.width() - pad, 0., pad, 32.);
+        let tip = if self.extra.everyday.remaining { tr("Show total time") } else { tr("Show remaining time") };
+        let (time_hit, h) = hit(ui, "time-mode", time, tip);
+        if time_hit.clicked() {
+            self.extra.everyday.remaining ^= true;
+            self.save();
+        }
+        if time_hit.hovered { tooltip(ui.ctx, time_hit.id, time, tip); }
+        let label = if self.extra.everyday.remaining {
+            format!("−{}", format_ms(duration.saturating_sub((duration as f32 * pos) as u64)))
+        } else { format_ms(duration) };
+        center(ui, time, &label, 12., Weight::Medium, MUTED.lerp(text_color(), h))
     }
     fn remote_volume_locked(&self) -> bool {
         self.remote_target().is_some_and(|id| {
@@ -405,6 +416,16 @@ impl Desk {
             self.player.set_volume(v)
         }
     }
+    pub fn player_wheel(&mut self, ui: &mut Ui, a: Rect) {
+        if self.remote_volume_locked() || ui.ctx.input.modifiers.command { return; }
+        let wheel = ui.scroll_wheel(ui.make_id("bar-volume"), a, false, true);
+        if wheel.y == 0. { return; }
+        let target = self.remote_target().map(str::to_owned);
+        let current = self.v.connect_volume.as_ref().filter(|v| Some(&v.target) == target.as_ref())
+            .map_or(self.audio.volume, |v| v.value);
+        let volume = (current + wheel.y / 56. * 0.05).clamp(0., 1.);
+        self.change_volume(target, volume, ui.ctx.time);
+    }
     pub fn volume(&mut self, ui: &mut Ui, a: Rect) {
         let remote = self.remote_target().map(str::to_owned);
         let locked = self.remote_volume_locked();
@@ -449,7 +470,7 @@ impl Desk {
                 });
                 ui.ctx.access_label(r.id, tr("Volume"));
                 let mut changed = r.changed();
-                if !locked {
+                if !locked && !ui.ctx.input.modifiers.command {
                     let wheel = ui.scroll_wheel(ui.make_id("volume-wheel"), b, false, true);
                     if wheel.y != 0.0 {
                         let next = (v + wheel.y / 56.0 * 0.05).clamp(0.0, 1.0);
@@ -657,6 +678,41 @@ impl Desk {
             self.popup(ui.ctx, Menu::track(t, None))
         }
     }
+    fn next_button(&mut self, ui: &mut Ui, key: impl Hash, b: Rect, glyph: Icon) -> bool {
+        icon_hover(ui, key, b, glyph, tr("Next"), false, |ui, r| {
+            let audio = self.audio.clone();
+            let Some(next) = audio.upcoming.first() else { return tooltip(ui.ctx, r.id, b, tr("Next")); };
+            let id = r.id.with("next-preview");
+            let (mut since, frame): (f64, u64) = ui.ctx.get(id);
+            if frame + 1 < ui.ctx.frame || ui.ctx.input.down { since = ui.ctx.time; }
+            ui.ctx.set(id, (since, ui.ctx.frame));
+            if ui.ctx.time - since < 0.35 {
+                ui.ctx.request_repaint_after(Duration::from_millis(50));
+                return;
+            }
+            let t = &next.track;
+            let w = 264_f32.min(ui.ctx.screen.width() - 16.);
+            let y = if b.top() > 78. { b.top() - 74. } else { b.bottom() + 8. };
+            let card = rect(b.center().x - w * 0.5, y, w, 66.).clamp_inside(ui.ctx.screen.shrink(6.));
+            Panel::new(id.with("card"), card).order(Order::Tooltip).padding(0.).corner(12.).show(ui.ctx, |ui| {
+                ui.enabled = false;
+                self.cover(ui, sub(card, 9., 9., 48., 48.), &t.art, false, Icon::Music);
+                text(ui, sub(card, 68., 10., w - 78., 24.), &t.title, 14., Weight::Semibold, text_color());
+                text(ui, sub(card, 68., 33., w - 78., 22.), &t.artist_names, 13., Weight::Regular, muted_color());
+            });
+        })
+    }
+    fn shuffle_button(&mut self, ui: &mut Ui, key: impl Hash, b: Rect) -> bool {
+        self.v.right_targets.push((b, Menu::ShuffleStyle));
+        icon_hover(ui, key, b, Icon::Shuffle, tr("Shuffle"), self.audio.shuffle, |ui, r| {
+            if r.secondary_clicked {
+                self.popup(ui.ctx, Menu::ShuffleStyle);
+            } else {
+                tooltip(ui.ctx, r.id, b, tr("Shuffle · Right-click to choose a style"));
+            }
+        })
+    }
+
     /// Shuffle, previous, play, next, repeat around `mid`. `k` scales the buttons.
     pub fn transport(&mut self, ui: &mut Ui, mid: Vec2, k: f32) {
         let a = self.audio.clone();
@@ -684,7 +740,14 @@ impl Desk {
                 Icon::Forward if flat => Icon::SkipForward,
                 i => i,
             };
-            if shown && icon(ui, dx as i32, Rect::from_center_size(mid + vec2(dx * k, 0.), Vec2::splat(38. * k)), drawn, label, on) {
+            let b = Rect::from_center_size(mid + vec2(dx * k, 0.), Vec2::splat(38. * k));
+            if !shown { continue; }
+            let clicked = match i {
+                Icon::Forward => self.next_button(ui, dx as i32, b, drawn),
+                Icon::Shuffle => self.shuffle_button(ui, dx as i32, b),
+                _ => icon(ui, dx as i32, b, drawn, label, on),
+            };
+            if clicked {
                 match i {
                     Icon::Shuffle => self.toggle_shuffle_active(),
                     Icon::Backward => self.skip(-1),
@@ -697,6 +760,7 @@ impl Desk {
     }
     /// The player that floats over the page. `small` puts the seek line on a row of its own.
     pub fn player_bar(&mut self, ui: &mut Ui, a: Rect, small: bool) {
+        self.player_wheel(ui, a);
         let w = a.width();
         let speaking = self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some());
         if speaking {
@@ -707,7 +771,7 @@ impl Desk {
         let (r, h) = hit(ui, "expand", art, tr("Expand player"));
         ui.painter().fill(art, 8., Color::black(0.5 * h));
         ui.painter().icon(art.center(), 20., Icon::ArrowsOut, WHITE.fade(h));
-        if r.clicked() {
+        if r.clicked() && !self.v.expanded {
             self.expand_player()
         } else if r.secondary_clicked {
             self.song_menu(ui.ctx)
@@ -815,7 +879,11 @@ impl Desk {
             let enabled = self.tool_enabled(tool);
             let opacity = ui.opacity;
             if !enabled { ui.opacity *= 0.45; }
-            let clicked = icon(ui, key, b, glyph, tr(label), self.tool_active(tool));
+            let clicked = if enabled && tool == BarTool::Shuffle {
+                self.shuffle_button(ui, key, b)
+            } else {
+                icon(ui, key, b, glyph, tr(label), self.tool_active(tool))
+            };
             ui.opacity = opacity;
             tool.drag(ui.ctx, id);
             if ui.ctx.dragged::<BarTool>().is_some() {
@@ -841,7 +909,7 @@ impl Desk {
         if play(ui, "play", Rect::from_center_size(mid, vec2(38., 38.)), self.audio.is_playing(), busy) {
             self.toggle()
         }
-        if icon(ui, "next", Rect::from_center_size(mid + vec2(40., 0.), vec2(34., 34.)), Icon::Forward, tr("Next"), false) {
+        if self.next_button(ui, "next", Rect::from_center_size(mid + vec2(40., 0.), vec2(34., 34.)), Icon::Forward) {
             self.skip(1)
         }
     }
@@ -915,7 +983,10 @@ impl Desk {
                 if tool == Mini { item = item.shortcut("Ctrl+Shift+M"); }
                 let r = ui.add(item);
                 if !expanded { tool.drag(ui.ctx, r.id); }
-                if interactive && r.clicked() && ui.ctx.dragged::<BarTool>().is_none() {
+                if interactive && tool == Shuffle && r.secondary_clicked {
+                    self.popup(ui.ctx, Menu::ShuffleStyle);
+                    close = true;
+                } else if interactive && r.clicked() && ui.ctx.dragged::<BarTool>().is_none() {
                     selected = Some(tool);
                     close = !matches!(tool, Shuffle | Repeat | Like | Canvas);
                 }
@@ -1061,7 +1132,11 @@ impl Desk {
             let h = ui
                 .ctx
                 .animate_bool(ui.make_id((id, &entry.key, "hover")), hovered, Tuning::SNAP);
+            if clear && self.remote_target().is_none() && h > 0.01 {
+                ui.painter().icon(queue_remove_box(b).center(), 17., Icon::Close, text_color().fade(h));
+            }
             if flat {
+                let b = if clear && self.remote_target().is_none() { queue_row_body(b) } else { b };
                 return self.side_row(ui, b, &recent_item_from_track(t), t.explicit, h, false);
             }
             ui.painter().fill(b, 12., Color::white(0.085 * h));
@@ -1091,14 +1166,16 @@ impl Desk {
                 Weight::Regular,
                 MUTED,
             );
-            right(
-                ui,
-                sub(b, b.width() - 52., 0., 46., 48.),
-                &format_ms(t.duration_ms),
-                13.5,
-                Weight::Regular,
-                MUTED,
-            );
+            if !clear || self.remote_target().is_some() || !hovered {
+                right(
+                    ui,
+                    sub(b, b.width() - 52., 0., 46., 48.),
+                    &format_ms(t.duration_ms),
+                    13.5,
+                    Weight::Regular,
+                    MUTED,
+                );
+            }
         });
         if changed {
             let mut from_local = 0usize;
@@ -1138,7 +1215,21 @@ impl Desk {
                     .right_targets
                     .push((r.rect, Menu::track(t.clone(), None)));
             }
-            let menu = flat && r.clicked() && sidebar::pressed_menu(ui, r.rect);
+            let mut body = r.rect;
+            if let UpcomingSource::UserQueue(index) = entry.item.source {
+                if self.remote_target().is_none() {
+                    let remove = queue_remove_box(r.rect);
+                    if r.pointer.is_some_and(|p| remove.contains(p)) && r.hovered {
+                        tooltip(ui.ctx, r.id, remove, tr("Remove from queue"));
+                        if r.clicked() {
+                            self.player.send(PlayerCommand::RemoveQueued(index));
+                            continue;
+                        }
+                    }
+                    body = queue_row_body(body);
+                }
+            }
+            let menu = flat && r.clicked() && sidebar::pressed_menu(ui, body);
             if r.clicked() && !menu {
                 if self.remote_target().is_some() {
                     ui.ctx.toast(
@@ -1156,13 +1247,15 @@ impl Desk {
     }
     /// What comes next. The current track stays out, the player already shows it.
     pub fn queue(&mut self, ui: &mut Ui) {
-        if self.audio.upcoming.is_empty() {
-            state(ui, Icon::Queue, tr("Nothing up next"), tr("Right-click a song to queue it"), None);
-            return;
-        }
         ScrollArea::new().id("next").fade(6., 28.).show(ui, |ui| {
             ui.spacing = 2.;
-            self.queue_groups(ui)
+            self.queue_tools(ui);
+            if self.audio.upcoming.is_empty() {
+                ui.space(12.);
+                settings::setting_hint(ui, tr("Middle-click a song to add it to your queue."));
+            } else {
+                self.queue_groups(ui)
+            }
         })
     }
     /// The coming songs by where they come from.
@@ -1220,9 +1313,27 @@ impl Desk {
         }
     }
 }
+fn queue_remove_box(b: Rect) -> Rect {
+    Rect::from_center_size(vec2(b.right() - 18., b.center().y), Vec2::splat(32.))
+}
+fn queue_row_body(b: Rect) -> Rect {
+    sub(b, 0., 0., (b.width() - 36.).max(1.), b.height())
+}
+fn seek_hover_ms(x: f32, width: f32, inset: f32, duration: u64) -> u64 {
+    let fraction = ((x - inset) / (width - 2. * inset).max(1.)).clamp(0., 1.);
+    (fraction as f64 * duration as f64).round() as u64
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hover_time_matches_slider_endpoints_and_middle() {
+        for inset in [6., 37. * 0.52 * 0.5] {
+            assert_eq!(seek_hover_ms(0., 200., inset, 240000), 0);
+            assert_eq!(seek_hover_ms(100., 200., inset, 240000), 120000);
+            assert_eq!(seek_hover_ms(199., 200., inset, 240000), 240000);
+        }
+    }
     #[test]
     fn lyric_boundaries() {
         let mut l = lyrics::Lyrics::default();

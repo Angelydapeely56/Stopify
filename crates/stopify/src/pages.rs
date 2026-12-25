@@ -191,6 +191,7 @@ impl Desk {
         let covers = matches!((route, p), (Route::Home(_) | Route::Extensions(_), _) | (_, Some(Page::Library(_) | Page::Search(..) | Page::Recent(_) | Page::Browse(_) | Page::User(_) | Page::Cards(_))));
         let draw = |ui: &mut Ui| match (route, p) {
             (Route::Settings, _) => self.settings(ui),
+            (Route::Listening, _) => self.listening_page(ui),
             (Route::Extensions(file), _) => self.extensions_page(ui, file),
             (Route::Home(id), _) => self.home(ui, route, id, p),
             (_, None) => self.pending(ui, route),
@@ -317,6 +318,13 @@ impl Desk {
                 self.page(ui, route, p)
             });
             position = scroll_position(ui, "page").y;
+            if !self.v.rendering_old {
+                if let Some(y) = self.v.collection_tools.target_y.take() {
+                    let center = area.center().y + (top_inset - insets.1) * 0.5;
+                    set_scroll_offset(ui, "page", vec2(0., (position + y - center).max(0.)));
+                    ui.ctx.request_repaint();
+                }
+            }
             if *route == Route::Settings && !self.v.rendering_old {
                 if let Some(y) = self.v.settings_find.scroll_target() {
                     let offset = position + y - area.top() - top_inset - 66.;
@@ -367,37 +375,27 @@ impl Desk {
         &mut self,
         tracks: &[Track],
         sort: PlaylistSortSetting,
-        query: &str,
+        uri: &str,
     ) -> std::rc::Rc<Vec<usize>> {
         let ptr = tracks.as_ptr() as usize;
         let len = tracks.len();
-        if let Some((c_ptr, c_len, c_sort, c_query, cached)) = &self.v.list_order {
-            if *c_ptr == ptr && *c_len == len && *c_sort == sort && c_query == query {
+        if let Some((c_ptr, c_len, c_sort, c_uri, cached)) = &self.v.list_order {
+            if *c_ptr == ptr && *c_len == len && *c_sort == sort && c_uri == uri {
                 return cached.clone();
             }
         }
-        let mut order = playlist_sort_order(tracks, sort);
-        if !query.is_empty() {
-            order.retain(|idx| {
-                tracks
-                    .get(*idx)
-                    .is_some_and(|t| track_matches_filter(t, query))
-            });
-        }
-        let rc = std::rc::Rc::new(order);
-        self.v.list_order = Some((ptr, len, sort, query.to_owned(), rc.clone()));
+        let rc = std::rc::Rc::new(playlist_sort_order(tracks, sort));
+        self.v.list_order = Some((ptr, len, sort, uri.to_owned(), rc.clone()));
         rc
     }
 
     fn collection(&mut self, ui: &mut Ui, p: &Page) {
         let mut liked_list = false;
         let mut order: Option<std::rc::Rc<Vec<usize>>> = None;
-        let mut sort_setting: Option<PlaylistSortSetting> = None;
         if let Page::List(l) = p {
             liked_list = l.uri == LIKED || l.uri == LIKED_SONGS_URI || self.route.uri() == LIKED;
             let sort = self.playlist_sort_for(&l.uri, liked_list);
-            sort_setting = Some(sort);
-            order = Some(self.cached_list_order(&l.tracks, sort, ""));
+            order = Some(self.cached_list_order(&l.tracks, sort, &l.uri));
         }
         let Some(h) = Head::of(p) else { return };
         ui.spacing = 0.;
@@ -409,6 +407,9 @@ impl Desk {
             ui.space(12.);
         }
         let own = h.own;
+        if let Page::List(l) = p {
+            self.playlist_summary(ui, l);
+        }
         match p {
             Page::Show(s, tracks) => {
                 if s.show.is_podcast {
@@ -443,7 +444,7 @@ impl Desk {
             Page::Track(t) => self.song(ui, t, h.rows),
             Page::List(l) => {
                 let picked = self.playlist_sort_control(ui, &l.uri, liked_list);
-                let active_sort = if Some(picked) != sort_setting { picked } else { sort_setting.unwrap_or(picked) };
+                let full = self.cached_list_order(&l.tracks, picked, &l.uri);
                 self.mix_tools(ui, l, own);
                 if !css::spotify() {
                     ui.space(8.)
@@ -454,7 +455,23 @@ impl Desk {
                     String::new()
                 };
                 let filtering = !query.is_empty();
-                let list_order = self.cached_list_order(&l.tracks, active_sort, &query);
+                // Search only narrows the table. Keep every row in the playback context.
+                let list_order = if filtering {
+                    type Filter = (std::rc::Rc<Vec<usize>>, String, std::rc::Rc<Vec<usize>>);
+                    let id = ui.make_id("playlist-matches");
+                    if let Some((_, _, matches)) = ui.ctx.try_get::<Filter>(id)
+                        .filter(|(order, q, _)| std::rc::Rc::ptr_eq(order, &full) && q == &query)
+                    {
+                        matches
+                    } else {
+                        let matches = std::rc::Rc::new(full.iter().copied()
+                            .filter(|&i| track_matches_filter(&l.tracks[i], &query)).collect::<Vec<_>>());
+                        ui.ctx.set(id, (full.clone(), query, matches.clone()));
+                        matches
+                    }
+                } else {
+                    full.clone()
+                };
                 if self.v.playlist_find_open && !self.v.rendering_old {
                     let total = l.tracks.len();
                     if filtering {
@@ -475,7 +492,7 @@ impl Desk {
                     }
                 } else {
                     let art = h.rows.art && ui.available_width() >= TIGHT;
-                    self.rows(ui, Rows { art, order: Some(list_order.as_slice()), ..h.rows });
+                    self.rows_with_order(ui, Rows { art, order: Some(list_order.as_slice()), ..h.rows }, Some(full.as_slice()));
                 }
             }
             _ => {
@@ -638,6 +655,16 @@ impl Desk {
 
     pub fn artwork_view(&mut self, ctx: &mut Context) {
         let Some(mut view) = self.v.enlarged_art.take() else { return };
+        // The first click opened the image preview, so it owns the second press.
+        if !view.gallery && view.closing.is_none() && !self.v.expanded
+            && self.route.uri().starts_with("spotify:album:") && self.audio.now_playing.is_some()
+            && ctx.input.double_clicked && ctx.input.pointer.is_some_and(|p| view.source.contains(p))
+        {
+            self.expand_player();
+            ctx.set_focus(None);
+            ctx.request_repaint();
+            return;
+        }
         let screen = ctx.screen;
         let now = ctx.time;
         let t = match view.closing {
@@ -741,39 +768,39 @@ impl Desk {
     /// Play, shuffle, save and more, left-aligned in `a`. Its height is that of the play button.
     pub fn actions(&mut self, ui: &mut Ui, a: Rect, h: &Head, order: Option<&[usize]>) {
         let (name, uri, raw) = (h.rows.name, h.rows.uri, h.rows.tracks);
-        let ordered: Vec<Track>;
-        let ts: &[Track] = if let Some(o) = order {
-            ordered = o.iter().filter_map(|&i| raw.get(i).cloned()).collect();
-            &ordered
-        } else {
-            raw
+        // Materialize the ordered tracks only when a button starts playback.
+        let tracks = || -> std::borrow::Cow<'_, [Track]> {
+            match order {
+                Some(o) => std::borrow::Cow::Owned(o.iter().filter_map(|&i| raw.get(i).cloned()).collect()),
+                None => std::borrow::Cow::Borrowed(raw),
+            }
         };
+        let len = order.map_or(raw.len(), <[usize]>::len);
         let on = self.audio.is_context_active(uri);
         let (flat, z) = (css::spotify(), a.height());
         let mid = |x: f32, w: f32, h: f32| sub(a, x, (z - h) * 0.5, w, h);
         // Buttons without words, and the step from one to the next.
         let (side, step) = if flat { (48., 52.) } else { (40., 44.) };
         let mut x = 0.;
-        if !ts.is_empty() {
+        if len > 0 {
             let pressed = if flat && self.mixes(uri) {
                 mixer::mix_play(ui, mid(0., z, z), on && self.audio.is_playing(), on && self.audio.audio_loading)
             } else {
                 play(ui, "context", mid(0., z, z), on && self.audio.is_playing(), on && self.audio.audio_loading)
             };
             if pressed {
-                if on { self.toggle() } else { self.start(name, uri, ts, 0) }
+                if on { self.toggle() } else { self.start_collection(name, uri, &tracks(), None) }
             }
             x = z + if flat { 20. } else { 14. };
             // Episodes have an order, and one song has nothing to shuffle.
-            if ts.len() > 1 && !uri.starts_with("spotify:show:") {
+            if len > 1 && !uri.starts_with("spotify:show:") {
                 if icon(ui, "random", mid(x - 4., side, side), Icon::Shuffle, tr("Shuffle"), on && self.audio.shuffle) {
                     if on {
                         self.toggle_shuffle_active()
                     } else if flat && self.mixes(uri) {
-                        self.request_mix_action(mixer::MixAction::ShuffleList(name.into(), uri.into(), ts.to_vec(), ui.ctx.frame as usize % ts.len()), ui.ctx);
+                        self.request_mix_action(mixer::MixAction::ShuffleList(name.into(), uri.into(), tracks().into_owned(), ui.ctx.frame as usize % len), ui.ctx);
                     } else {
-                        self.player.set_shuffle(true);
-                        self.start(name, uri, ts, ui.ctx.frame as usize % ts.len())
+                        self.start_collection(name, uri, &tracks(), Some(ui.ctx.frame as usize % len));
                     }
                 }
                 x += if flat { step } else { 46. }
@@ -852,6 +879,8 @@ impl Desk {
         if s.episodes.is_empty() {
             state(ui, Icon::Mic, tr("Nothing here yet"), tr("New episodes show up on this page"), None);
         }
+        let top = ui.next_pos().y;
+        self.locate_song(ui, tracks, None, s.episodes.len().min(tracks.len()), top, 68.);
         for (i, (e, t)) in s.episodes.iter().zip(tracks).enumerate() {
             let b = sub(row(ui, 68.), 0., 0., ui.available_width(), 66.);
             if !ui.clip.intersects(&b) {
@@ -862,6 +891,8 @@ impl Desk {
             let on = self.current(&e.uri);
             let h = ui.ctx.animate_bool(r.id.with("inside"), r.hovered || self.over(ui, b), Tuning::SNAP);
             ui.painter().fill(b, 14., Color::white(0.075 * h).lerp(accent_color().fade(0.13), on as u8 as f32));
+            self.highlight_song(ui, t, i, b);
+            if r.hovered { self.middle_queue(ui, b, t); }
             self.cover(ui, sub(b, 8., 7., 52., 52.), &e.art, false, Icon::Mic);
             let w = b.width() - 76. - 64.;
             text(ui, sub(b, 76., 12., w, 22.), &e.name, 15., Weight::Semibold, if on { accent_color() } else { WHITE });
@@ -1002,6 +1033,11 @@ impl Desk {
             return;
         }
         ui.space(16.);
+        if id.is_empty() && !self.favorite_artists().is_empty() {
+            let favorites = self.favorite_artists().to_vec();
+            self.shelf_strip(ui, tr("Favorite artists"), &favorites);
+            ui.space(12.);
+        }
         let Some(h) = h else { return self.pending(ui, route) };
         if h.sections.is_empty() {
             self.v.home_prev = None;
@@ -1623,6 +1659,7 @@ impl Desk {
         self.v.right_targets.push((b, menu.clone()));
         let (r, _) = hit(ui, key, b, item_title(&c.uri, &c.title));
         if r.hovered {
+            if let Some(t) = &c.track { self.middle_queue(ui, b, t); }
             self.foresee(ui.ctx, Route::link(&c.uri))
         }
         let inside = r.held || r.hovered || self.over(ui, b);

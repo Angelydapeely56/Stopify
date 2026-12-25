@@ -245,7 +245,7 @@ impl Jobs {
                     .unwrap_or_default(),
             ),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
-            Route::Cards(_) | Route::Extensions(_) => {
+            Route::Cards(_) | Route::Listening | Route::Extensions(_) => {
                 return Err(SpotifyError::Status {
                     status: 200,
                     body: "local page".into(),

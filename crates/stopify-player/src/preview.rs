@@ -20,7 +20,12 @@ impl Engine {
         match command {
             PlayerCommand::SetVolume(v) => {
                 if let Some(out) = self.preview.as_ref().and_then(|p| p.output.as_ref()) {
-                    out.set_volume(v.clamp(0., 1.5));
+                    out.set_volume(v.clamp(0., 1.5) * self.sleep_gain);
+                }
+            }
+            PlayerCommand::SetSleepGain(gain) => {
+                if let Some(out) = self.preview.as_ref().and_then(|p| p.output.as_ref()) {
+                    out.set_volume(self.state.volume * gain.clamp(0., 1.));
                 }
             }
             PlayerCommand::Prefetch(_)
@@ -162,7 +167,7 @@ impl Engine {
             &self.loader,
             self.output.as_deref(),
             self.eq.clone(),
-            self.state.volume,
+            self.state.volume * self.sleep_gain,
             self.player.as_ref(),
         );
         if self.preview.as_ref().is_some_and(|p| p.running) {

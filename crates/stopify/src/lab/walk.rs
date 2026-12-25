@@ -11,6 +11,146 @@ const NORMAL: (u32, u32) = (1340, 844);
 const SMALL: (u32, u32) = (760, 540);
 const WIDE: (u32, u32) = (1904, 1026);
 
+/// Drive the real shell and inspect its accessibility tree without rendering pixels,
+/// opening an audio stream, or loading a listener's library. Run with STOPIFY_FIXTURE
+/// set to a scratch directory, the platform app-data directory under that directory,
+/// and SPOTIFY_ACCESS_TOKEN=fixture.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an isolated STOPIFY_FIXTURE data directory and fixture token"]
+async fn everyday_listening_shortcuts() {
+    let base = PathBuf::from(std::env::var_os("STOPIFY_FIXTURE").expect("a fixture directory"));
+    assert!(base.is_absolute() && user_data::data_dir().starts_with(&base));
+    assert!(std::env::var("SPOTIFY_ACCESS_TOKEN").is_ok_and(|s| s == "fixture"));
+    let session = AuthSession::from_default().await.expect("fixture session");
+    for skin in [Skin::Glass, Skin::Spotify] {
+        let extra = Extras {
+            skin: Some(skin), language: Some(i18n::Language::English), reduce: true,
+            ..Default::default()
+        };
+        let mut d = Desk::from_preloaded(session::PreloadedDesk::build(session.clone(), Some(extra)));
+        d.player.set_volume(0.);
+        d.news = None;
+        d.jobs.user = "fixture".into();
+        d.look = Look::of(skin);
+        d.v.restore = None;
+        d.loading.clear();
+
+        let tracks: Vec<_> = fixture::all_tracks().into_iter().map(|mut t| {
+            t.art = ImageSet::default();
+            t
+        }).collect();
+        let playlist = list("m_road");
+        let index = tracks.len() - 6;
+        let current = tracks[index].clone();
+        d.local = Arc::new(PlayerState {
+            now_playing: Some(current.clone()), playing: true, playback_generation: 1,
+            context_uri: playlist.uri().into(), context_label: "Fixture playlist".into(),
+            context_len: tracks.len(), context_index: index, from_context: true,
+            duration_ms: current.duration_ms, volume: 0., ..Default::default()
+        });
+        d.audio = d.local.clone();
+        d.tick_listening();
+        d.pages.insert(playlist.clone(), Arc::new(Page::List(PlaylistPage {
+            uri: playlist.uri().into(), title: "Fixture playlist".into(), owner: "You".into(),
+            total_tracks: tracks.len() as u64, tracks, ..Default::default()
+        })));
+
+        let mut ctx = Context::new();
+        ctx.set_accessibility(true);
+        let glow = glow(&mut ctx);
+        let step = |d: &mut Desk, ctx: &mut Context, events: &[E]| {
+            ctx.begin_frame(vec2(NORMAL.0 as f32, NORMAL.1 as f32), 1., ctx.time + 1. / 60., events);
+            d.shell(ctx, glow);
+            ctx.end_frame();
+        };
+        let command = |d: &mut Desk, ctx: &mut Context, key| {
+            step(d, ctx, &[E::Modifiers(Modifiers { ctrl: true, command: true, ..Default::default() }), E::Key(Key::Char(key))]);
+            step(d, ctx, &[E::Modifiers(Modifiers::default())]);
+            step(d, ctx, &[]);
+        };
+        step(&mut d, &mut ctx, &[E::Focus(true)]);
+        command(&mut d, &mut ctx, 'h');
+        assert_eq!(d.route, Route::Listening, "{skin:?}");
+        assert!(ctx.access_nodes().iter().any(|n| n.label.contains(&current.title) && n.label.contains("Fixture playlist")), "{skin:?} timeline");
+        let stats = ctx.access_nodes().iter().find(|n| n.label == "Listening stats").unwrap().rect.center();
+        for event in [E::PointerMoved(stats), E::PointerDown, E::PointerUp] {
+            step(&mut d, &mut ctx, &[event]);
+        }
+        step(&mut d, &mut ctx, &[]);
+        assert!(ctx.access_nodes().iter().any(|n| n.label == "Year recap"), "{skin:?} stats");
+
+        command(&mut d, &mut ctx, 'j');
+        assert_eq!(d.route, playlist, "{skin:?}");
+        assert!(matches!(&d.v.collection_tools.highlight, Some((uri, row, _)) if uri == &current.uri && *row == index));
+        assert!(d.v.right_targets.iter().any(|(r, menu)| {
+            matches!(menu, menus::Menu::Song(t, _) if t.uri == current.uri)
+                && (r.center().y - ctx.screen.center().y).abs() < 130.
+        }), "{skin:?} playing row must scroll into view");
+        // The playbar's secondary action edits the local style without toggling shuffle.
+        let prefs = base.join(format!("shuffle-{skin:?}.json"));
+        d.v.test_interface = Some(prefs.clone());
+        let find = |ctx: &Context, name: &str| {
+            ctx.access_nodes().iter().rev()
+                .find(|n| n.label == name && ctx.screen.contains(n.rect.center()))
+                .unwrap_or_else(|| panic!("{skin:?} missing {name}"))
+                .rect.center()
+        };
+        use stopify_player::ShuffleMode;
+        for (label, mode) in [("Balanced", ShuffleMode::Balanced), ("Fresh", ShuffleMode::Fresh), ("Random", ShuffleMode::Random)] {
+            let shuffle = find(&ctx, "Shuffle");
+            step(&mut d, &mut ctx, &[E::PointerMoved(shuffle)]);
+            step(&mut d, &mut ctx, &[E::SecondaryDown]);
+            step(&mut d, &mut ctx, &[]);
+            assert!(matches!(d.v.menu, Some(menus::Menu::ShuffleStyle)), "{skin:?} shuffle menu");
+            for choice in ["Random", "Balanced", "Fresh"] {
+                find(&ctx, choice);
+            }
+            let point = find(&ctx, label);
+            for event in [E::PointerMoved(point), E::PointerDown, E::PointerUp] {
+                step(&mut d, &mut ctx, &[event]);
+            }
+            step(&mut d, &mut ctx, &[]);
+            assert_eq!(d.shuffle_mode(), mode, "{skin:?} selected {label}");
+            assert!(!d.player.snapshot().shuffle, "{skin:?} secondary click toggled shuffle");
+            let saved: Extras = serde_json::from_slice(&std::fs::read(&prefs).unwrap()).unwrap();
+            let live = std::mem::replace(&mut d.extra, saved);
+            assert_eq!(d.shuffle_mode(), mode, "{skin:?} saved {label}");
+            d.extra = live;
+        }
+        if matches!(skin, Skin::Glass) {
+            let compact = |d: &mut Desk, ctx: &mut Context, events: &[E]| {
+                ctx.begin_frame(vec2(SMALL.0 as f32, SMALL.1 as f32), 1., ctx.time + 1. / 60., events);
+                d.shell(ctx, glow);
+                ctx.end_frame();
+            };
+            for pinned in [false, true] {
+                if pinned { d.extra.bar_tools.place(0, BarTool::Shuffle); }
+                for _ in 0..40 { compact(&mut d, &mut ctx, &[]); }
+                assert!(d.v.floating[0].width() < playback::COMPACT_BAR);
+                if !pinned {
+                    let more = find(&ctx, "More controls");
+                    for e in [E::PointerMoved(more), E::PointerDown, E::PointerUp] {
+                        compact(&mut d, &mut ctx, &[e]);
+                    }
+                    for _ in 0..40 { compact(&mut d, &mut ctx, &[]); }
+                }
+                assert_eq!(ctx.popup_open(Desk::more_id()), !pinned, "compact player popup");
+                let shuffle = find(&ctx, "Shuffle");
+                compact(&mut d, &mut ctx, &[E::PointerMoved(shuffle)]);
+                compact(&mut d, &mut ctx, &[E::SecondaryDown]);
+                compact(&mut d, &mut ctx, &[]);
+                assert!(matches!(d.v.menu, Some(menus::Menu::ShuffleStyle)), "compact pinned={pinned}");
+                let style = find(&ctx, if pinned { "Fresh" } else { "Balanced" });
+                for event in [E::PointerMoved(style), E::PointerDown, E::PointerUp] {
+                    compact(&mut d, &mut ctx, &[event]);
+                }
+                compact(&mut d, &mut ctx, &[]);
+                assert_eq!(d.shuffle_mode(), if pinned { ShuffleMode::Fresh } else { ShuffleMode::Balanced });
+            }
+        }
+    }
+}
+
 /// The app and its glow.
 struct Demo(Desk, ImageId, (u32, u32));
 impl App for Demo {

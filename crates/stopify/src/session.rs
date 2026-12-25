@@ -326,6 +326,7 @@ impl PreloadedDesk {
             }
         };
         let player = Player::spawn_with(s.clone(), cache);
+        extra.everyday.configure_player(&player, &account, extra.no_local_history);
         let audio = player.snapshot();
         player.set_volume(prefs.volume);
         player.send(PlayerCommand::SkipDjSpeech(extra.skip_dj_speech));
@@ -680,6 +681,7 @@ impl Desk {
         }
         self.movie.clear(ctx);
         self.art.clear(ctx);
+        self.extra.played.clear();
         self.extra.history.clear();
         if let Ok(b) = serde_json::to_vec(&self.extra) {
             let path = extras_path();
@@ -698,6 +700,7 @@ impl Desk {
             self.reload(Route::Profile);
             return;
         }
+        if r == Route::Listening { return; }
         if matches!(r, Route::Extensions(_)) {
             self.extensions.scanned = None;
             return;
@@ -709,7 +712,7 @@ impl Desk {
         self.jobs.load(r, self.serial, known)
     }
     pub fn ensure(&mut self, r: &Route) {
-        if !matches!(r, Route::Settings | Route::Extensions(_))
+        if !matches!(r, Route::Settings | Route::Listening | Route::Extensions(_))
             && !self.pages.contains_key(r)
             && !self.loading.contains_key(r)
             && !self.errors.contains_key(r)
@@ -1107,6 +1110,7 @@ impl Desk {
     pub fn set_sleep_minutes(&mut self, ctx: &mut Context, minutes: u64) {
         let until = Instant::now() + Duration::from_secs(minutes * 60);
         self.v.sleep = Some(SleepTimer::Minutes { until, minutes });
+        self.apply_sleep_fade();
         ctx.toast(
             Some(Icon::Clock),
             &tf(
@@ -1122,6 +1126,7 @@ impl Desk {
             return;
         };
         self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
+        self.apply_sleep_fade();
         ctx.toast(
             Some(Icon::Clock),
             tr("Sleep timer set for the end of this track"),
@@ -1130,6 +1135,7 @@ impl Desk {
     }
     pub fn clear_sleep(&mut self, ctx: Option<&mut Context>) {
         self.v.sleep = None;
+        self.apply_sleep_fade();
         if let Some(c) = ctx {
             c.toast(Some(Icon::Clock), tr("Sleep timer turned off"));
             c.request_repaint();
@@ -1485,6 +1491,7 @@ impl Desk {
         }
     }
     pub fn sleep_poll(&mut self, ctx: Option<&mut Context>) {
+        self.apply_sleep_fade();
         let Some(timer) = self.v.sleep.take() else {
             return;
         };
@@ -1492,7 +1499,7 @@ impl Desk {
         match timer {
             SleepTimer::Minutes { until, minutes } => {
                 if Instant::now() >= until {
-                    if self.audio.is_playing() {
+                    if self.remote_target().is_none() || self.audio.is_playing() {
                         self.pause_active();
                     }
                     ended = true;
@@ -1501,11 +1508,18 @@ impl Desk {
                 }
             }
             SleepTimer::EndOfTrack { uri } => {
-                let now_uri = self.audio.now_playing.as_ref().map(|t| t.uri.clone());
-                if now_uri.as_deref() == Some(uri.as_str()) {
+                let now_uri = self.audio.now_playing.as_ref().map(|t| t.uri.as_str());
+                if let Some(serial) = self.v.everyday.sleep_end {
+                    if serial != self.local.finished_serial || (now_uri.is_none() && !self.local.audio_loading) {
+                        ended = true;
+                    } else {
+                        let uri = now_uri.filter(|&s| s != uri).map(str::to_owned).unwrap_or(uri);
+                        self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
+                    }
+                } else if now_uri == Some(uri.as_str()) {
                     if self.audio.is_playing()
                         && self.audio.duration_ms > 0
-                        && self.audio.position_ms + 900 >= self.audio.duration_ms
+                        && self.audio.position_ms.saturating_add(900) >= self.audio.duration_ms
                     {
                         self.pause_active();
                         ended = true;
@@ -1513,13 +1527,14 @@ impl Desk {
                         self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
                     }
                 } else if let Some(new_uri) = now_uri {
-                    self.v.sleep = Some(SleepTimer::EndOfTrack { uri: new_uri });
+                    self.v.sleep = Some(SleepTimer::EndOfTrack { uri: new_uri.to_owned() });
                 } else {
                     ended = true;
                 }
             }
         }
         if ended {
+            self.apply_sleep_fade();
             if let Some(c) = ctx {
                 c.toast(Some(Icon::Moon), tr("Sleep timer ended"));
                 c.request_repaint();
@@ -1765,7 +1780,7 @@ impl Desk {
             self.reload(Route::library());
         }
         let current = self.route.clone();
-        if !matches!(current, Route::Settings | Route::Extensions(_)) {
+        if !matches!(current, Route::Settings | Route::Listening | Route::Extensions(_)) {
             self.ensure(&current);
         }
         self.save();
@@ -1808,9 +1823,9 @@ impl Desk {
         } else if let Some(p) = self.pages.get(&Route::item(LIKED)).cloned() {
             if let Page::List(l) = p.as_ref() {
                 let ts = self.playlist_tracks_ordered(l);
-                self.start(&l.title, &l.uri, &ts, 0)
+                self.start_collection(&l.title, &l.uri, &ts, None)
             } else if let Some((l, u, ts)) = p.playback() {
-                self.start(l, u, ts, 0)
+                self.start_collection(l, u, ts, None)
             }
         }
     }
@@ -1875,7 +1890,7 @@ impl Desk {
                 self.v.restore = Some(other)
             }
         } else if let Some((l, u, ts)) = data.filter(|x| !x.2.is_empty()) {
-            self.start(&l, &u, &ts, 0)
+            self.start_collection(&l, &u, &ts, None)
         } else {
             ctx.toast(
                 Some(Icon::Info),
@@ -1939,6 +1954,10 @@ impl Desk {
         };
         self.track_transition(ctx, &display);
         self.audio = display;
+        self.tick_listening();
+        self.tick_output_profile();
+        self.tick_everyday(ctx);
+        self.poll_playlist_add(ctx);
         self.touch_library();
         self.remember_played();
         self.dj_tick(ctx);
@@ -2212,7 +2231,7 @@ impl Desk {
                                 tr("No playable tracks for this radio."),
                             );
                         } else {
-                            self.start(&label, &context, &tracks, 0);
+                            self.start_collection(&label, &context, &tracks, None);
                         }
                     }
                     Err(msg) => ctx.toast(Some(Icon::Warning), msg),
