@@ -10,6 +10,7 @@ pub struct MenuExit {
 
 #[derive(Clone)]
 pub enum Menu {
+    ShuffleStyle,
     Create,
     Edit {
         uri: String,
@@ -83,6 +84,7 @@ impl Menu {
             Artist { uri, .. } => format!("artist:{uri}"),
             Library(i) => format!("library:{}", i.uri),
             Details(u, ..) => format!("details:{u}"),
+            ShuffleStyle => "shuffle-style".into(),
             Create => "create".into(),
             Edit { uri, folder, .. } => format!("edit:{uri}:{folder}"),
             Delete(u, _) => format!("delete:{u}"),
@@ -234,6 +236,7 @@ enum Do {
     Next(Menu),
     PlayTrack,
     PlayOnce,
+    ShuffleMode(stopify_player::ShuffleMode),
     Snooze(u64),
     FavoriteArtist(String, String),
     Queue(bool),
@@ -361,6 +364,18 @@ impl Desk {
     fn options(&self, m: &Menu, ctx: &Context) -> Vec<Entry> {
         let mut list = Vec::new();
         match m {
+            ShuffleStyle => {
+                use stopify_player::ShuffleMode;
+                for (mode, label) in Self::shuffle_choices() {
+                    let icon = if mode == self.shuffle_mode() { Icon::Check } else { Icon::Shuffle };
+                    let hint = match mode {
+                        ShuffleMode::Random => tr("Any order"),
+                        ShuffleMode::Balanced => tr("Space out artists"),
+                        ShuffleMode::Fresh => tr("Less recent first"),
+                    };
+                    list.push(Entry::new(icon, label, Do::ShuffleMode(mode)).hint(hint));
+                }
+            }
             Create => {
                 for folder in [false, true] {
                     list.push(Entry::new(
@@ -1707,6 +1722,14 @@ impl Desk {
                         } else {
                             self.play_once(ctx, &t);
                         }
+                    }
+                }
+                Do::ShuffleMode(mode) => {
+                    self.select_shuffle_mode(mode);
+                    if self.remote_target().is_some() {
+                        ctx.toast(Some(Icon::Info), tr("Shuffle style applies on this computer."));
+                    } else if !self.audio.shuffle {
+                        ctx.toast(Some(Icon::Shuffle), tr("Style saved. Click Shuffle to turn it on."));
                     }
                 }
                 Do::Snooze(days) => {

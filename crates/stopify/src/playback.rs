@@ -702,6 +702,17 @@ impl Desk {
             });
         })
     }
+    fn shuffle_button(&mut self, ui: &mut Ui, key: impl Hash, b: Rect) -> bool {
+        self.v.right_targets.push((b, Menu::ShuffleStyle));
+        icon_hover(ui, key, b, Icon::Shuffle, tr("Shuffle"), self.audio.shuffle, |ui, r| {
+            if r.secondary_clicked {
+                self.popup(ui.ctx, Menu::ShuffleStyle);
+            } else {
+                tooltip(ui.ctx, r.id, b, tr("Shuffle · Right-click to choose a style"));
+            }
+        })
+    }
+
     /// Shuffle, previous, play, next, repeat around `mid`. `k` scales the buttons.
     pub fn transport(&mut self, ui: &mut Ui, mid: Vec2, k: f32) {
         let a = self.audio.clone();
@@ -731,8 +742,11 @@ impl Desk {
             };
             let b = Rect::from_center_size(mid + vec2(dx * k, 0.), Vec2::splat(38. * k));
             if !shown { continue; }
-            let clicked = if i == Icon::Forward { self.next_button(ui, dx as i32, b, drawn) }
-                else { icon(ui, dx as i32, b, drawn, label, on) };
+            let clicked = match i {
+                Icon::Forward => self.next_button(ui, dx as i32, b, drawn),
+                Icon::Shuffle => self.shuffle_button(ui, dx as i32, b),
+                _ => icon(ui, dx as i32, b, drawn, label, on),
+            };
             if clicked {
                 match i {
                     Icon::Shuffle => self.toggle_shuffle_active(),
@@ -865,7 +879,11 @@ impl Desk {
             let enabled = self.tool_enabled(tool);
             let opacity = ui.opacity;
             if !enabled { ui.opacity *= 0.45; }
-            let clicked = icon(ui, key, b, glyph, tr(label), self.tool_active(tool));
+            let clicked = if enabled && tool == BarTool::Shuffle {
+                self.shuffle_button(ui, key, b)
+            } else {
+                icon(ui, key, b, glyph, tr(label), self.tool_active(tool))
+            };
             ui.opacity = opacity;
             tool.drag(ui.ctx, id);
             if ui.ctx.dragged::<BarTool>().is_some() {
@@ -965,7 +983,10 @@ impl Desk {
                 if tool == Mini { item = item.shortcut("Ctrl+Shift+M"); }
                 let r = ui.add(item);
                 if !expanded { tool.drag(ui.ctx, r.id); }
-                if interactive && r.clicked() && ui.ctx.dragged::<BarTool>().is_none() {
+                if interactive && tool == Shuffle && r.secondary_clicked {
+                    self.popup(ui.ctx, Menu::ShuffleStyle);
+                    close = true;
+                } else if interactive && r.clicked() && ui.ctx.dragged::<BarTool>().is_none() {
                     selected = Some(tool);
                     close = !matches!(tool, Shuffle | Repeat | Like | Canvas);
                 }

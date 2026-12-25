@@ -270,14 +270,32 @@ impl Desk {
         ctx.toast(Some(Icon::Moon), tr("Song snoozed on this computer"));
     }
 
+    pub fn shuffle_mode(&self) -> ShuffleMode {
+        self.extra.everyday.mode
+    }
+
+    pub fn shuffle_choices() -> [(ShuffleMode, &'static str); 3] {
+        [
+            (ShuffleMode::Random, tr("Random")),
+            (ShuffleMode::Balanced, tr("Balanced")),
+            (ShuffleMode::Fresh, tr("Fresh")),
+        ]
+    }
+
+    pub fn select_shuffle_mode(&mut self, mode: ShuffleMode) {
+        if self.shuffle_mode() != mode {
+            self.extra.everyday.mode = mode;
+            self.player.send(PlayerCommand::SetShuffleMode(mode));
+            self.save();
+        }
+    }
+
     pub fn everyday_settings(&mut self, ui: &mut Ui) {
         self.settings_card(ui, "everyday", tr("Everyday listening"), tr("Shuffle, sleep timer and audio outputs"), |this, ui| {
-            let choices = [ShuffleMode::Random, ShuffleMode::Balanced, ShuffleMode::Fresh];
-            let mut selected = choices.iter().position(|s| *s == this.extra.everyday.mode).unwrap_or_default();
-            if this.preference_picker(ui, "shuffle-mode", tr("Shuffle style"), &mut selected, &[tr("Random"), tr("Balanced"), tr("Fresh")]) {
-                this.extra.everyday.mode = choices[selected];
-                this.player.send(PlayerCommand::SetShuffleMode(choices[selected]));
-                this.save();
+            let choices = Self::shuffle_choices();
+            let mut selected = choices.iter().position(|(mode, _)| *mode == this.shuffle_mode()).unwrap_or_default();
+            if this.preference_picker(ui, "shuffle-mode", tr("Shuffle style"), &mut selected, &choices.map(|(_, name)| name)) {
+                this.select_shuffle_mode(choices[selected].0);
             }
             settings::setting_hint(ui, tr("Balanced spreads out artists. Fresh favors songs you haven’t played lately."));
             if this.setting_switch(ui, tr("Smart crossfade"), !this.extra.everyday.always_crossfade) {

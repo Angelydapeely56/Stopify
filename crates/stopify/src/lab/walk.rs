@@ -86,6 +86,68 @@ async fn everyday_listening_shortcuts() {
             matches!(menu, menus::Menu::Song(t, _) if t.uri == current.uri)
                 && (r.center().y - ctx.screen.center().y).abs() < 130.
         }), "{skin:?} playing row must scroll into view");
+        // The playbar's secondary action edits the local style without toggling shuffle.
+        let prefs = base.join(format!("shuffle-{skin:?}.json"));
+        d.v.test_interface = Some(prefs.clone());
+        let find = |ctx: &Context, name: &str| {
+            ctx.access_nodes().iter().rev()
+                .find(|n| n.label == name && ctx.screen.contains(n.rect.center()))
+                .unwrap_or_else(|| panic!("{skin:?} missing {name}"))
+                .rect.center()
+        };
+        use stopify_player::ShuffleMode;
+        for (label, mode) in [("Balanced", ShuffleMode::Balanced), ("Fresh", ShuffleMode::Fresh), ("Random", ShuffleMode::Random)] {
+            let shuffle = find(&ctx, "Shuffle");
+            step(&mut d, &mut ctx, &[E::PointerMoved(shuffle)]);
+            step(&mut d, &mut ctx, &[E::SecondaryDown]);
+            step(&mut d, &mut ctx, &[]);
+            assert!(matches!(d.v.menu, Some(menus::Menu::ShuffleStyle)), "{skin:?} shuffle menu");
+            for choice in ["Random", "Balanced", "Fresh"] {
+                find(&ctx, choice);
+            }
+            let point = find(&ctx, label);
+            for event in [E::PointerMoved(point), E::PointerDown, E::PointerUp] {
+                step(&mut d, &mut ctx, &[event]);
+            }
+            step(&mut d, &mut ctx, &[]);
+            assert_eq!(d.shuffle_mode(), mode, "{skin:?} selected {label}");
+            assert!(!d.player.snapshot().shuffle, "{skin:?} secondary click toggled shuffle");
+            let saved: Extras = serde_json::from_slice(&std::fs::read(&prefs).unwrap()).unwrap();
+            let live = std::mem::replace(&mut d.extra, saved);
+            assert_eq!(d.shuffle_mode(), mode, "{skin:?} saved {label}");
+            d.extra = live;
+        }
+        if matches!(skin, Skin::Glass) {
+            let compact = |d: &mut Desk, ctx: &mut Context, events: &[E]| {
+                ctx.begin_frame(vec2(SMALL.0 as f32, SMALL.1 as f32), 1., ctx.time + 1. / 60., events);
+                d.shell(ctx, glow);
+                ctx.end_frame();
+            };
+            for pinned in [false, true] {
+                if pinned { d.extra.bar_tools.place(0, BarTool::Shuffle); }
+                for _ in 0..40 { compact(&mut d, &mut ctx, &[]); }
+                assert!(d.v.floating[0].width() < playback::COMPACT_BAR);
+                if !pinned {
+                    let more = find(&ctx, "More controls");
+                    for e in [E::PointerMoved(more), E::PointerDown, E::PointerUp] {
+                        compact(&mut d, &mut ctx, &[e]);
+                    }
+                    for _ in 0..40 { compact(&mut d, &mut ctx, &[]); }
+                }
+                assert_eq!(ctx.popup_open(Desk::more_id()), !pinned, "compact player popup");
+                let shuffle = find(&ctx, "Shuffle");
+                compact(&mut d, &mut ctx, &[E::PointerMoved(shuffle)]);
+                compact(&mut d, &mut ctx, &[E::SecondaryDown]);
+                compact(&mut d, &mut ctx, &[]);
+                assert!(matches!(d.v.menu, Some(menus::Menu::ShuffleStyle)), "compact pinned={pinned}");
+                let style = find(&ctx, if pinned { "Fresh" } else { "Balanced" });
+                for event in [E::PointerMoved(style), E::PointerDown, E::PointerUp] {
+                    compact(&mut d, &mut ctx, &[event]);
+                }
+                compact(&mut d, &mut ctx, &[]);
+                assert_eq!(d.shuffle_mode(), if pinned { ShuffleMode::Fresh } else { ShuffleMode::Balanced });
+            }
+        }
     }
 }
 
