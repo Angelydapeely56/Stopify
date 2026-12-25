@@ -4,14 +4,14 @@
 
 # Stopify
 
-**A fast, native Spotify desktop client for Windows — built in Rust with zero browser overhead.**
+**A native Spotify client for Windows, built in Rust.**
 
 [![Latest Release](https://img.shields.io/github/v/release/Angelydapeely56/Stopify?style=flat-square&color=1db954&label=release)](https://github.com/Angelydapeely56/Stopify/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square)](#install)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square)](#build-from-source)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[**Download Latest**](../../releases/latest) · [Features](#features) · [Extensions](#extensions) · [Build from Source](#build-from-source) · [Report a Problem](../../issues)
+[**Download for Windows**](https://github.com/Angelydapeely56/Stopify/releases/latest) · [Shortcuts](#everyday-listening) · [Features](#features) · [Extensions](#extensions) · [Build from source](#build-from-source) · [Report a problem](https://github.com/Angelydapeely56/Stopify/issues)
 
 </div>
 
@@ -23,9 +23,17 @@ Stopify plays your Spotify library in a lightweight native app of its own. Sign 
 
 ---
 
+## Get started
+
+1. [Download the latest Windows build](https://github.com/Angelydapeely56/Stopify/releases/latest). Choose **Setup** to install it or **Portable** to run it directly. See [Install](#install) for requirements and download verification.
+2. Sign in with Spotify and choose **This computer** in the Devices menu for local playback.
+3. Play a playlist. Right-click **Shuffle** to [choose a style](#choose-a-shuffle-style), press **Q** to see your queue or press **Ctrl+H** to see [listening history](#listening-history-and-privacy).
+
+Read the [latest changelog](RELEASE_NOTES.md) or open **Settings → About → What's new** in the app.
+
 ## Highlights
 
-| | |
+| Feature | What you get |
 | :--- | :--- |
 | **Fast cold startup & low resource use** | Native Rust UI with parallel GPU shader compilation, background system font loading, and smart frame/artwork caching. |
 | **Two layouts, 15 themes & custom wallpapers** | Switch instantly between **Liquid Glass** and a classic **Spotify** desktop layout, with 15 built-in themes and custom background images with adjustable dimming. |
@@ -51,6 +59,18 @@ Pick the translucent **Liquid Glass** look above, or switch to a familiar **Spot
 
 ## Features
 
+### Choose a shuffle style
+
+**Right-click Shuffle in the player bar** to see the three styles. A check mark shows your current choice. Left-click Shuffle or press **Ctrl+S** to turn it on or off.
+
+| Style | How Stopify chooses the next songs |
+| --- | --- |
+| **Random** | Shuffles the remaining songs in no particular order. |
+| **Balanced** | Spaces out songs by the same artist when the playlist allows it. |
+| **Fresh** | Favors songs you haven't played recently on this computer. It uses local listening history. |
+
+You can change styles in the middle of a playlist. The current song keeps playing, songs you queued manually keep their places, and only the remaining playlist order changes. With shuffle off, your choice is saved for next time. The same preference is in **Settings → Audio → Everyday listening**. Other Connect devices control their own play order.
+
 ### Everyday listening
 
 These controls work when you play music on this computer. Both the Liquid Glass and Spotify layouts support them. No extra server or extension is required.
@@ -70,7 +90,7 @@ Hover over **Next** to preview the next song or over the progress bar to see a t
 
 **Playlist shortcuts.** The playlist summary includes duration, artist counts and duplicate songs. **Add to playlist** remembers your three most recent destinations and warns you about duplicates. Right-click an artist and choose **Add to favorite artists** to pin them on Home.
 
-**Playback preferences.** Open **Settings → Audio → Everyday listening**. **Balanced** shuffle spreads out artists and **Fresh** favors songs you haven't played recently. Stopify remembers shuffle by playlist and starts albums in order. Smart crossfade avoids overlapping consecutive album tracks. You can also adjust the final-minute sleep fade and automatic pause when an output disconnects. Each output remembers its volume, normalization and equalizer settings.
+**Playback preferences.** Open **Settings → Audio → Everyday listening**. Stopify remembers shuffle by playlist and starts albums in order. Smart crossfade avoids overlapping consecutive album tracks. You can also adjust the final-minute sleep fade and automatic pause when an output disconnects. Each output remembers its volume, normalization and equalizer settings.
 
 **Automatic themes.** In **Settings → Appearance → Automatic themes**, select day and night presets. Choose **Schedule** to set the hours or **Follow Windows** to use the system's app color setting.
 
@@ -146,9 +166,13 @@ Drag and drop any `.js` file onto the Stopify window (or click **Add extension�
 
 ## Install
 
-1. Download **`Stopify-x.x.x-Setup.exe`** from the [latest release](../../releases/latest), or **`Stopify-x.x.x-Portable.exe`** if you prefer a portable build with no installer.
-2. Run the executable. Because builds are not code-signed yet, Windows SmartScreen may show an unknown publisher warning — click **More info → Run anyway** if you trust the download. (You can also verify integrity against `SHA256SUMS.txt` on the release page.)
-3. Sign in with your Spotify account.
+1. Download **`Stopify-x.x.x-Setup.exe`** from the [latest release](https://github.com/Angelydapeely56/Stopify/releases/latest), or **`Stopify-x.x.x-Portable.exe`** if you prefer a portable build with no installer.
+2. Windows may show an unknown publisher warning because the files are unsigned. To verify a download, open PowerShell in the download folder and run the command below, replacing the filename with yours. Compare the hash with the matching line in `SHA256SUMS.txt` on the same release page. If they differ, discard the download.
+3. Run the verified file and sign in with Spotify. Both builds keep preferences on this PC under `%LOCALAPPDATA%\stopify`.
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\Stopify-0.4.0-Portable.exe
+```
 
 **Requirements:** Windows 10 or 11 and a Spotify account. Some features (including Lossless playback and on-demand playback controls) require Spotify Premium.
 
@@ -166,7 +190,7 @@ cargo build --locked --release -p stopify
 
 The compiled executable is output to `target/release/Stopify.exe`.
 
-Run the test suite with:
+Run the app, player, audio and interface tests from the repository root.
 
 ```bash
 cargo test --locked -p rust-glass -p stopify -p stopify-player -p stopify-audio
@@ -177,7 +201,7 @@ cargo test --locked -p rust-glass -p stopify -p stopify-player -p stopify-audio
 ## Good to Know
 
 - **Independent project:** Stopify is not made, endorsed, or supported by Spotify. Spotify is a trademark of Spotify AB. Third-party clients may violate Spotify's terms of use; using Stopify with your account is your own choice.
-- **Bug reports:** Open an [issue](../../issues) and paste the output of **Copy debug info** from **Settings → About**. It never includes your account credentials, local file paths, or song names.
+- **Bug reports:** Open an [issue](https://github.com/Angelydapeely56/Stopify/issues) and paste the output of **Copy debug info** from **Settings → About**. It never includes your account credentials, local file paths, or song names.
 - All artists, songs, and album covers shown in screenshots are fictional placeholders.
 
 ---

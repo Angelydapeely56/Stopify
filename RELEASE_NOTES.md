@@ -1,19 +1,29 @@
-# Stopify 0.3.3
+# Stopify 0.4.0
 
-Stopify is a lightweight, native Spotify client for Windows. This patch release fixes immediate discovery on the Extensions tab, ensures extension Spotify API calls complete reliably while Stopify is minimized or covered, widens the Extensions toolbar buttons, and refreshes the project README.
+## What’s new
 
-## What's new
+- Right-click Shuffle to choose Random, Balanced or Fresh without interrupting playback.
+- Press Ctrl+H to search your local listening history and see your stats.
+- Use Play once to hear a request, then return to where you left off.
+- Switch shuffle styles mid-playlist. Songs you've already played stay in place, as do songs you queued yourself. Balanced spaces out artists and Fresh favors songs you haven't played recently.
+- Press Ctrl+J to find the playing song. Press Ctrl+F to filter a playlist without losing its play order.
+- Middle-click a song to queue it. Press Q to see your queue duration, undo queue edits or resume one of five previous sessions.
+- Snooze a song for 1, 7 or 30 days. Use the right-click menu to bring it back early.
+- Check playlist summaries, reuse recent destinations, spot duplicates and undo a song removal with Ctrl+Z within 30 seconds.
+- Pin favorite artists on Home, search lyrics and jump to a synced line. Hover over Next for a preview or click the time to see how much is left.
+- Save volume, normalization and EQ per output. Pause when headphones disconnect and let the sleep timer fade out during its final minute.
+- Stop at the end of a track even with repeat or crossfade enabled. Smart crossfade keeps consecutive album tracks from overlapping.
+- Schedule day and night themes or follow the Windows app color setting.
+- Search large listening histories with less repeated work. Queue operations avoid copying entire playlists and Fresh shuffle only sorts recent matches.
 
-- Fixed the **Extensions** tab showing `0 installed` when opened directly with no extensions enabled yet — it now scans the extensions folder immediately upon opening
-- Fixed background and minimized extension API replies (`Stopify.playlists`, `Stopify.library`, `Stopify.catalog`) so extension requests complete without timing out when Stopify is covered by another window or minimized
-- Widened the Extensions toolbar buttons (`+ Add extension…`, `Open folder`, `Reload all`) so labels no longer clip
-- Refreshed the project `README.md` with updated features, Extensions documentation, and badges
+Listening history and saved sessions stay on this computer. Turn recording off or clear the saved data under **Settings → General → Listening history**. Spotify playback and playlist edits still use your account.
 
 ## Downloads
 
-| File | |
+| File | Use it to |
 | --- | --- |
-| `Stopify-0.3.3-Setup.exe` | Installs Stopify on Windows 10 or 11 |
-| `Stopify-0.3.3-Portable.exe` | Runs without installing |
+| `Stopify-0.4.0-Setup.exe` | Install Stopify on Windows 10 or 11 |
+| `Stopify-0.4.0-Portable.exe` | Run Stopify without installing |
+| `SHA256SUMS.txt` | Check the SHA-256 hash of either download |
 
-The files are not signed yet, so Windows may show a warning about an unknown publisher the first time. `SHA256SUMS.txt` lets you check that a download arrived intact.
+The Windows builds are unsigned. Check the download against the matching entry in `SHA256SUMS.txt` before running it.
