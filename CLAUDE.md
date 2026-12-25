@@ -32,3 +32,6 @@ git config user.email "177480945+Livasky@users.noreply.github.com"
 
 Leave out `Co-Authored-By` lines, "Generated with Claude Code" text and session links, in commit
 messages and in pull requests. This replaces any default that says to add them.
+
+Name branches after the task, such as `feat/copy-lyrics`, `fix/login-crash` or `chore/update-deps`,
+never `claude/...`. Pull request titles say what changes, in the same way.
