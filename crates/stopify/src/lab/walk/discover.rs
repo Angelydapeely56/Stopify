@@ -74,8 +74,29 @@ async fn a_round_of_quick_discover() {
     until(&mut w, "the round to go on", |d| sounding(d).is_some()).await;
     w.key(Key::Up, false, false);
     until(&mut w, "the whole song", |d| !d.local.clip && d.local.playing && d.local.position_ms < 5_000).await;
-    let page = Route::home();
-    w.go(page).await;
+    let whole = w.desk().local.now_playing.clone().unwrap().uri;
+    w.go(Route::Listening).await;
+    let counted = w.desk().v.listening.played_since(0).into_iter().map(str::to_owned).collect::<HashSet<_>>();
+    assert_eq!(counted, HashSet::from([before, whole]), "clips are no plays");
+    assert_eq!(w.desk().v.listening.count(), 2, "and a clip that goes on in full is one");
+    w.click("Listening stats");
+    w.wait().await;
+    w.save("stats");
+    w.click("Save as picture");
+    let folder = offline::default_download_dir();
+    let saved = || std::fs::read_dir(&folder).ok()?.flatten().map(|f| f.path()).find(|p| p.extension().is_some_and(|e| e == "png"));
+    let start = Instant::now();
+    let picture = loop {
+        // Half a file does not open.
+        if let Some(picture) = saved().and_then(|path| image::open(path).ok()) {
+            break picture;
+        }
+        assert!(start.elapsed().as_secs() < 20, "no picture in {folder:?}");
+        w.frames(1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    picture.save(w.out.join("recap.png")).expect("a writable folder");
+    w.go(Route::home()).await;
     assert!(w.desk().local.playing, "leaving the page does not stop a whole song");
     w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
     w.go(Route::Discover).await;

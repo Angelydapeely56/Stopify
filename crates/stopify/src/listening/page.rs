@@ -1,4 +1,4 @@
-use super::*;
+use super::{picture::Picture, *};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
@@ -107,6 +107,25 @@ impl Stats {
         stats.playlists = rank(playlists);
         stats.skipped = rank(skipped);
         stats
+    }
+
+    fn picture(&self, period: Period, today: i64) -> Picture {
+        let days = period.days(today);
+        let (first, last) = (days.start, (days.end - 1).min(today));
+        let (title, dates) = match period {
+            Period::Today => (tr("Today").into(), date(today)),
+            Period::Week => (tr("This week").into(), format!("{} – {}", date(first), date(last))),
+            Period::Month => (tr("This month").into(), format!("{} – {}", date(first), date(last))),
+            Period::Year(y) => (y.to_string(), tr("Year recap").into()),
+        };
+        Picture {
+            title,
+            dates,
+            numbers: [(tr("Listening time").into(), duration(self.heard)), (tr("Plays").into(), format_count(self.plays))],
+            artists: self.artists.iter().map(|(name, _)| name.clone()).collect(),
+            songs: self.songs.iter().map(|(song, _)| song.rsplit_once(" · ").map_or((song.clone(), String::new()), |(title, artists)| (title.into(), artists.into()))).collect(),
+            accent: accent_color(),
+        }
     }
 }
 
@@ -269,7 +288,8 @@ impl Page {
         None
     }
 
-    fn recap(&mut self, ui: &mut Ui, log: &VecDeque<Play>) {
+    /// Returns the picture to share, and whether to copy it instead of saving it.
+    fn recap(&mut self, ui: &mut Ui, log: &VecDeque<Play>) -> Option<(Picture, bool)> {
         let today = local_time().0;
         let (y, _, _) = civil_from_days(today);
         let selected = match self.period {
@@ -296,9 +316,8 @@ impl Page {
         if self.stats.as_ref().is_none_or(|(d, period, _)| *d != today || *period != self.period) {
             self.stats = Some((today, self.period, Stats::build(log, self.period, today)));
         }
-        let Some((_, _, stats)) = &self.stats else {
-            return;
-        };
+        let (_, _, stats) = self.stats.as_ref()?;
+        let mut shared = None;
         let cards = [
             (tr("Listening time"), duration(stats.heard)),
             (tr("Plays"), format_count(stats.plays)),
@@ -309,6 +328,17 @@ impl Page {
             surface(ui, a, 12., 0.);
             center(ui, sub(a, 2., 8., a.width() - 4., 20.), cards[i].0, 13., Weight::Medium, MUTED);
             center(ui, sub(a, 2., 30., a.width() - 4., 32.), &cards[i].1, 19., Weight::Bold, WHITE);
+        }
+        if stats.plays > 0 {
+            ui.space(4.);
+            ui.horizontal(|ui| {
+                for (label, i, copy) in [(tr("Save as picture"), Icon::Photo, false), (tr("Copy picture"), Icon::Copy, true)] {
+                    if action(ui, label, i, false) {
+                        shared = Some((stats.picture(self.period, today), copy));
+                    }
+                    ui.space(8.);
+                }
+            });
         }
         para(ui, tr("Listening time includes skipped songs. Only plays without a skip count toward favorites."));
         if let Some(day) = calendar(ui, stats, &mut self.calendar, today) {
@@ -334,6 +364,7 @@ impl Page {
                 right(ui, sub(a, a.width() - 58., 0., 50., 26.), &format_count(*count), 14., Weight::Medium, MUTED);
             }
         }
+        shared
     }
 }
 
@@ -417,7 +448,9 @@ impl Desk {
             }
         }
         if log.page.stats_tab {
-            log.page.recap(ui, &log.plays);
+            if let Some((picture, copy)) = log.page.recap(ui, &log.plays) {
+                self.jobs.share_picture(picture, copy);
+            }
         } else if let Some(t) = log.page.timeline(ui, &log.plays, &mut self.v.editing) {
             self.play_once(ui.ctx, &t);
         }
@@ -514,6 +547,8 @@ mod tests {
         assert_eq!(stats.songs[0].1, 1);
         assert_eq!(stats.artists[0], ("Player".into(), 1));
         assert_eq!(stats.playlists[0], ("Morning walk".into(), 1));
+        let picture = stats.picture(Period::Year(2024), today);
+        assert_eq!((picture.title.as_str(), &picture.songs[0]), ("2024", &("Étude".into(), "Player".into())));
         for query in ["ÉTud", "play", "WALK"] {
             let mut page = Page { day: Some(today), search: query.into(), ..Page::default() };
             page.filter(&log);

@@ -531,6 +531,25 @@ impl Stopify {
         self.stored_graphics.apply(ctx, false, self.stored_reduce)
     }
 }
+/// The fonts of the interface, and the forms of letters that its language prefers.
+pub fn add_fonts(ctx: &mut Context) {
+    for font in [
+        include_bytes!("../../../assets/fonts/SpotifyMixUI-Regular.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUI-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Regular.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Extrabold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Extrabold.ttf").as_slice(),
+    ] {
+        ctx.text.add_font(font.to_vec());
+    }
+    ctx.text.set_locale(i18n::current().code());
+    ctx.text.sans = "Spotify Mix UI".into();
+    ctx.text.title = "Spotify Mix UI Title".into();
+}
+
 impl App for Stopify {
     fn zoom(&self) -> f32 {
         if self.mini.active() { return 1.; }
@@ -633,21 +652,7 @@ impl App for Stopify {
         ctx.theme.accent = ACCENT;
         ctx.theme.body_size = 15.;
         ctx.theme.scroll_bars = true;
-        for font in [
-            include_bytes!("../../../assets/fonts/SpotifyMixUI-Regular.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUI-Bold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Regular.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Bold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Bold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Extrabold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Bold.ttf").as_slice(),
-            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Extrabold.ttf").as_slice(),
-        ] {
-            ctx.text.add_font(font.to_vec());
-        }
-        ctx.text.set_locale(i18n::current().code());
-        ctx.text.sans = "Spotify Mix UI".into();
-        ctx.text.title = "Spotify Mix UI Title".into();
+        add_fonts(ctx);
         self.apply_skin(ctx);
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);

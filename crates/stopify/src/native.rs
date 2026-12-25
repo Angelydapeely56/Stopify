@@ -94,6 +94,98 @@ pub fn pick_extension() -> Option<String> {
     )
 }
 
+/// Puts a picture on the clipboard.
+#[cfg(windows)]
+pub fn copy_image(image: &image::RgbaImage) -> Result<(), String> {
+    use windows::{
+        core::w,
+        Win32::{
+            Foundation::HANDLE,
+            System::{DataExchange::*, Memory::*},
+        },
+    };
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseClipboard() };
+        }
+    }
+    const CF_DIB: u32 = 8;
+    let pictures = [(CF_DIB, dib(image)), (unsafe { RegisterClipboardFormatW(w!("PNG")) }, png(image)?)];
+    let put = || unsafe {
+        OpenClipboard(None)?;
+        let _open = Open;
+        EmptyClipboard()?;
+        for (format, bytes) in &pictures {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+            let to = GlobalLock(memory).cast::<u8>();
+            if to.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+            let _ = GlobalUnlock(memory);
+            // The clipboard owns the memory from here on.
+            SetClipboardData(*format, Some(HANDLE(memory.0)))?;
+        }
+        windows::core::Result::Ok(())
+    };
+    // Another program may be reading it.
+    for _ in 0..5 {
+        if put().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    put().map_err(|e| e.to_string())
+}
+
+/// The bitmap that programs on Windows understand: a header, then the rows from the bottom up.
+#[cfg(any(windows, test))]
+fn dib(image: &image::RgbaImage) -> Vec<u8> {
+    let (w, h) = image.dimensions();
+    let mut out = Vec::with_capacity(40 + image.len());
+    for n in [40, w, h, 1 | 32 << 16, 0, w * h * 4, 0, 0, 0, 0] {
+        out.extend(n.to_le_bytes());
+    }
+    for row in image.rows().rev() {
+        out.extend(row.flat_map(|p| [p[2], p[1], p[0], 255]));
+    }
+    out
+}
+
+fn png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
+/// Puts a picture on the clipboard.
+#[cfg(target_os = "macos")]
+pub fn copy_image(image: &image::RgbaImage) -> Result<(), String> {
+    let path = std::env::temp_dir().join("stopify-recap.png");
+    std::fs::write(&path, png(image)?).map_err(|e| e.to_string())?;
+    let script = format!("set the clipboard to (read (POSIX file \"{}\") as «class PNGf»)", path.display());
+    let out = std::process::Command::new("osascript").args(["-e", &script]).output().map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(path);
+    out?.status.success().then_some(()).ok_or_else(|| "osascript failed".into())
+}
+
+/// Puts a picture on the clipboard with the tool of the desktop that is installed.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn copy_image(image: &image::RgbaImage) -> Result<(), String> {
+    use std::{io::Write, process::{Command, Stdio}};
+    let png = png(image)?;
+    for (tool, args) in [("wl-copy", ["--type", "image/png"].as_slice()), ("xclip", &["-selection", "clipboard", "-t", "image/png"])] {
+        // They stay in the background to serve the picture, so their output is not waited for.
+        let Ok(mut child) = Command::new(tool).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { continue };
+        let written = child.stdin.take().is_some_and(|mut to| to.write_all(&png).is_ok());
+        if written && child.wait().is_ok_and(|status| status.success()) {
+            return Ok(());
+        }
+    }
+    Err("neither wl-copy nor xclip worked".into())
+}
+
 /// Every track needs a few short-lived buffers of many megabytes. After the
 /// first ones glibc raises its mmap threshold and serves the rest from
 /// per-thread arenas, which rarely shrink. A fixed threshold keeps large
@@ -273,4 +365,14 @@ fn scale(src: &[u8], w: usize, h: usize, pitch: usize, rows: usize) -> Vec<u8> {
         }
     }
     out
+}
+
+#[test]
+fn a_bitmap_starts_at_the_bottom_with_blue_first() {
+    let mut picture = image::RgbaImage::new(2, 2);
+    picture.put_pixel(0, 1, image::Rgba([1, 2, 3, 255]));
+    let bytes = dib(&picture);
+    assert_eq!(bytes.len(), 40 + 16);
+    assert_eq!((&bytes[..12], &bytes[14..16]), ([40, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0].as_slice(), [32, 0].as_slice()));
+    assert_eq!(bytes[40..44], [3, 2, 1, 255]);
 }

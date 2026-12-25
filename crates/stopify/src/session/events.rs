@@ -59,6 +59,7 @@ impl Desk {
             Event::PickedExtension(None) => (),
             Event::PickedBackground(Some(path)) => self.set_custom_background(ctx, Some(&path)),
             Event::PickedBackground(None) => (),
+            Event::PictureShared(result) => self.picture_shared(ctx, result),
             Event::DownloadProgress(uri, title, done, total) => self.download_progress(ctx, &uri, &title, done, total),
             Event::DownloadDone(uri, outcome) => self.download_done(ctx, &uri, outcome),
             Event::ExportProgress(id, title, done, total) => self.export_progress(ctx, id, &title, done, total),

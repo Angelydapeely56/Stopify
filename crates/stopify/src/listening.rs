@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 mod journal;
 mod page;
+pub mod picture;
 #[cfg(test)]
 mod tests;
 
@@ -287,6 +288,11 @@ impl Listening {
                 journal::Event::Cleared => self.error = None,
             }
         }
+    }
+
+    #[cfg(all(test, feature = "lab"))]
+    pub(crate) fn count(&self) -> usize {
+        self.plays.len()
     }
 
     /// Songs heard on `day` or later. Skipped ones do not count.

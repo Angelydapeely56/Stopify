@@ -58,6 +58,7 @@ pub enum Event {
     PickedDownloadFolder(Option<String>),
     PickedExtension(Option<String>),
     PickedBackground(Option<String>),
+    PictureShared(listening::picture::Shared),
     /// Songs for an extension: its run, its request, and what they are for.
     ExtensionTracks(u64, u64, Vec<Track>, extensions::TrackUse),
 }
