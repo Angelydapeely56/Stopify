@@ -116,6 +116,7 @@ struct Stopify {
     stored_skin: Option<Skin>,
     stored_theme: String,
     stored_colors: themes::Palette,
+    stored_window: Option<WindowBounds>,
     mini: mini::MiniWindow,
 }
 /// The smallest window the layout is made for, in points.
@@ -229,14 +230,53 @@ impl Stopify {
             tray::set_visible(false);
         }
     }
+    /// Tracks the normal logical window size and maximized state (ignoring mini-player,
+    /// fullscreen, and minimized states) so closing and reopening restores the listener's resize.
+    fn observe_window(&mut self) {
+        if self.mini.active() {
+            return;
+        }
+        let Some(w) = &self.window else { return };
+        if w.is_visible() == Some(false) || w.is_minimized() == Some(true) || w.fullscreen().is_some() {
+            return;
+        }
+        let maximized = w.is_maximized();
+        let mut bounds = self.stored_window.unwrap_or(WindowBounds {
+            width: 1340. * USUAL,
+            height: 844. * USUAL,
+            maximized: false,
+        });
+        if !maximized {
+            let size = w.inner_size();
+            if size.width > 0 && size.height > 0 {
+                let logical = size.to_logical::<f32>(w.scale_factor());
+                if logical.width >= MIN_SIZE.0 - 1. && logical.height >= MIN_SIZE.1 - 1. {
+                    bounds.width = logical.width.round();
+                    bounds.height = logical.height.round();
+                }
+            }
+        }
+        bounds.maximized = maximized;
+        if let Some(clean) = bounds.sanitized() {
+            self.stored_window = Some(clean);
+            if let Some(d) = self.desk.as_mut() {
+                d.extra.window_bounds = Some(clean);
+            }
+        }
+    }
     /// Everything that is quick. The slow rest is in `closed`, once the window is gone.
     fn shutdown(&mut self) {
+        self.observe_window();
         if let Some(d) = self.desk.as_mut() {
             d.save();
             d.extensions.close();
             d.player.stop();
             d.media = None;
             d.hotkeys = None;
+        } else if let Some(bounds) = self.stored_window {
+            if let Ok(val) = serde_json::to_value(bounds) {
+                skin::store_value("window_bounds", val);
+            }
         }
         tray::shutdown();
     }
@@ -533,6 +573,12 @@ impl App for Stopify {
         #[cfg(windows)]
         if self.start_minimized {
             chrome::show_minimized(&w);
+        } else if self.stored_window.is_some_and(|b| b.maximized) {
+            w.set_maximized(true);
+        }
+        #[cfg(not(windows))]
+        if self.stored_window.is_some_and(|b| b.maximized) {
+            w.set_maximized(true);
         }
         self.css.set_window(w.clone());
         self.window = Some(w);
@@ -616,6 +662,7 @@ impl App for Stopify {
         if let Some(w) = self.window.as_deref() {
             self.mini.observe(w);
         }
+        self.observe_window();
         if self.skin().is_none() {
             if let Some(d) = self.desk.as_mut() {
                 if let Some(value) = display::zoom_input(ctx, d.extra.percent()) {
@@ -814,6 +861,13 @@ fn run_app() -> Result<(), String> {
     let stored = std::fs::read(user_data::data_dir().join("interface.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
+    let stored_window = stored
+        .as_ref()
+        .and_then(|e| e.window_bounds)
+        .and_then(WindowBounds::sanitized);
+    let initial_size = stored_window
+        .map(|b| (b.width.max(MIN_SIZE.0), b.height.max(MIN_SIZE.1)))
+        .unwrap_or((1340. * USUAL, 844. * USUAL));
     let app = Stopify {
         #[cfg(windows)]
         start_minimized: startup == autostart::Mode::Minimized,
@@ -835,6 +889,7 @@ fn run_app() -> Result<(), String> {
         stored_skin: stored.as_ref().and_then(|e| e.skin),
         stored_colors: stored.as_ref().map(|e| e.custom_colors).unwrap_or_default(),
         stored_theme: stored.as_ref().map(|e| e.theme.clone()).unwrap_or_default(),
+        stored_window,
         mini: mini::MiniWindow::default(),
     };
     let result = run(
@@ -844,7 +899,7 @@ fn run_app() -> Result<(), String> {
             title: tr("Stopify").into(),
             app_id: "stopify".into(),
             icon: Some(chrome::app_icon()),
-            size: (1340. * USUAL, 844. * USUAL),
+            size: initial_size,
             min_size: MIN_SIZE,
             ..Default::default()
         },

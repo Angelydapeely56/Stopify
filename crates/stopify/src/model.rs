@@ -348,6 +348,23 @@ pub enum LyricMode {
 impl LyricMode {
     pub const ALL: [(Self, &'static str); 3] = [(Self::Word, "By word"), (Self::Line, "By line"), (Self::Fill, "Fill")];
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WindowBounds {
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+impl WindowBounds {
+    pub fn sanitized(self) -> Option<Self> {
+        (self.width.is_finite()
+            && self.height.is_finite()
+            && (400.0..=16384.0).contains(&self.width)
+            && (300.0..=16384.0).contains(&self.height))
+            .then_some(self)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloseBehavior {
     MinimizeToTray,
@@ -624,6 +641,8 @@ pub struct Extras {
     pub eco: bool,
     pub fps_limit: FpsLimit,
     pub close_behavior: CloseBehavior,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<WindowBounds>,
     pub plain: bool,
     pub output: Option<String>,
     pub audio_quality: AudioQuality,
@@ -1415,6 +1434,10 @@ mod tests {
         let extras: Extras = serde_json::from_str("{}").unwrap();
         assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
         assert_eq!(extras.close_behavior, CloseBehavior::Quit);
+        assert_eq!(extras.window_bounds, None);
+        assert!(WindowBounds { width: 1200., height: 800., maximized: false }.sanitized().is_some());
+        assert!(WindowBounds { width: 100., height: 800., maximized: false }.sanitized().is_none());
+        assert!(WindowBounds { width: f32::NAN, height: 800., maximized: false }.sanitized().is_none());
         assert_eq!(extras.audio_quality, AudioQuality::Auto);
         assert_eq!(extras.artwork, ArtworkQuality::Default);
         assert_eq!(extras.language, None);
