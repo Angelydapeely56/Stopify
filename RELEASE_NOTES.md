@@ -1,22 +1,22 @@
-# Stopify 0.2.1
+# Stopify 0.3.0
 
-Stopify is a lightweight, native Spotify client for Windows. This release reorganizes Settings, improves playlist readability and homepage customization, refines the UI, and lowers RAM, cache, CPU, and idle GPU usage.
+Stopify is a lightweight, native Spotify client for Windows. This release greatly expands the JavaScript extension platform with playlist, library, catalog, and native settings APIs, adds saved window size and close-to-quit defaults, improves song and album navigation, fixes the in-app changelog viewer, and reduces CPU, RAM, and GPU usage.
 
 ## What's new
 
-- Structured Settings with category tabs (`General`, `Audio`, `Appearance`, `Performance`, `Controls`, `System`, `All`), accent-marked section headers with subtitles, bordered cards, indented fold guides, and `Ctrl+F` search
-- Responsive playlist columns that keep Title and Artist readable on narrow windows, plus customizable visibility toggles for `Album`, `Date added`, `Plays`, and `Time`
-- Category toggles for dynamic Home page sections (`For fans of …`, `More like …`, `Made for you`, `Because you listen to …`, `Popular with listeners of …`, etc.) instead of cluttering the list with individual duplicates
-- Removed duplicate `Shuffle` and `Repeat` controls from Settings
-- Moved playlist and album download actions into the `...` more options menu, refined the explicit (`E`) badge, and made album copyright text smaller
-- Full-window artwork viewer and compact thumbnail preview, customizable player bar tools, compact themes with a saved gradient and accent picker, and manual release checks
-- Lower RAM, disk cache, CPU, and idle GPU usage with smarter idle repaints, tighter cache budgets, single-hop cached cover decoding, and no eager prefetching of unvisited Home tabs
+- Expanded extensions with Spicetify-compatible `PlaylistAPI`, `RootlistAPI`, `LibraryAPI`, and `CurationAPI`, plus `Stopify.playlists`, `Stopify.library`, `Stopify.catalog`, capability-gated `library` / `playlists` permissions, and standard JS Web API helpers (`URL`, `URLSearchParams`, `AbortController`, `structuredClone`, `DOMException`)
+- Upgraded **Settings → Extensions** with native extension settings (`Stopify.settings`), interactive modals with progress bars and action buttons, an **Add extension…** picker, **Reload**, **Log** viewer, **Clear data**, **Remove**, permission labels, and larger storage/memory budgets
+- Fixed the in-app **Stopify updated** changelog modal so every bullet wraps cleanly inside a scrollable list without being cut off, and added a **What’s new** button in **Settings → About Stopify**
+- Pressing a song title in the player bar, Details tab, or expanded player now opens its album (or the solo song page for single-track releases), and pressing the album cover in the Details tab opens the album directly
+- Pressing the close (`X`) button now fully quits Stopify by default (minimize-to-tray remains available in **Settings → General**)
+- Stopify now remembers and restores your window size and maximized state across restarts
+- Faster playlist scrolling and lower resource usage with cached playlist sort/filter ordering, background periodic position saving, zero-allocation extension state checks, fewer idle repaints, tighter cache budgets, and no dummy blur GPU textures on the Spotify look
 
 ## Downloads
 
 | File | |
 | --- | --- |
-| `Stopify-0.2.1-Setup.exe` | Installs Stopify on Windows 10 or 11 |
-| `Stopify-0.2.1-Portable.exe` | Runs without installing |
+| `Stopify-0.3.0-Setup.exe` | Installs Stopify on Windows 10 or 11 |
+| `Stopify-0.3.0-Portable.exe` | Runs without installing |
 
 The files are not signed yet, so Windows may show a warning about an unknown publisher the first time. `SHA256SUMS.txt` lets you check that a download arrived intact.
