@@ -991,6 +991,8 @@ pub struct View {
     pub settings_tab: settings::SettingsTab,
     pub all_themes: bool,
     pub color_dirty: bool,
+    /// The sizes that the theme set in the last frame.
+    pub theme_shape: [Option<f32>; 4],
     pub enlarged_art: Option<ArtworkPreview>,
     pub local_filter: String,
     pub pane: Pane,

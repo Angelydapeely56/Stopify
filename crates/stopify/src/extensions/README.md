@@ -79,7 +79,7 @@ modules. Use `Stopify.settings` for native extension settings in **Settings → 
 | `Platform.History.push("/album/…")`, `goBack()`, `goForward()`, `listen(fn)` | |
 | `Platform.ClipboardAPI.copy(text)` | |
 | `URI.fromString(…)`, `URI.isTrack(uri)`, … | |
-| `Stopify.theme.set({ accent: "#ff8800", bgTop: "#000" })`*, `theme.reset()`* | The names are those of the variables in `custom.css`, such as `--bg-top`. |
+| `Stopify.theme.set({ accent: "#ff8800", bgTop: "#000" })`*, `theme.reset()`* | The names are those of the variables of a [theme](https://github.com/Angelydapeely56/Stopify/blob/main/docs/themes.md#variables), such as `--bg-top`. Sizes work as well: `{ buttonRadius: "6px" }`. |
 | `fetch(url, { method, headers, body, signal })`, `CosmosAsync.get(url)` | Needs `// @permission network`. |
 | `URL`, `URLSearchParams`, `AbortController`, `structuredClone`, `DOMException`, `atob`/`btoa`, `setTimeout`, `setInterval`, `console`, `Promise`, `async`/`await` | |
 

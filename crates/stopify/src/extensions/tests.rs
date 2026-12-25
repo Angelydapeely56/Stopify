@@ -303,6 +303,48 @@ fn the_examples_work() {
         assert!(!m.network && !m.description.is_empty() && m.name != file);
     }
 }
+/// Those that `docs/extensions.md` offers for download.
+#[test]
+fn the_examples_of_the_guide_work() {
+    let short = include_str!("../../../../docs/examples/skip-short-songs.js");
+    let link = include_str!("../../../../docs/examples/copy-link.js");
+    let save = include_str!("../../../../docs/examples/save-to-playlist.js");
+    let asks = |code: &str| {
+        let m = Meta::parse("a.js", code);
+        assert!(m.name != "a" && !m.description.is_empty());
+        (m.network, m.library, m.playlists)
+    };
+    assert_eq!([asks(short), asks(link), asks(save)], [(false, false, false), (false, false, false), (false, true, true)]);
+
+    let b = start(short);
+    assert!(matches!(b.next(), Call::SettingsSchema { .. }));
+    for (id, ms) in [("long", 60_000), ("brief", 59_000)] {
+        let song = Track { duration_ms: ms, ..a_song(id, false) };
+        b.handle.send(&json!({ "type": "state", "state": state(&song, true, 0) }));
+    }
+    assert_eq!(b.next(), Call::Next);
+    assert_eq!(b.said(), "Skipped Song brief");
+
+    let b = start(link);
+    assert_eq!(b.next(), Call::MenuItems { count: 1 });
+    b.handle.send(&json!({ "type": "menu", "token": 1, "uris": ["spotify:track:one"], "context": "" }));
+    let Call::Menu { items, .. } = b.next() else { panic!() };
+    b.handle.send(&json!({ "type": "menu_click", "id": items[0].id, "uris": ["spotify:track:one"], "context": "" }));
+    assert_eq!(b.next(), Call::Copy { text: "[Song one](https://open.spotify.com/track/one)".into() });
+
+    let b = start(save);
+    assert!(matches!(b.next(), Call::SettingsSchema { .. }));
+    let Call::Button(button) = b.next() else { panic!() };
+    let click = json!({ "type": "click", "id": button.id });
+    b.handle.send(&click);
+    assert!(b.said().starts_with("Choose a playlist"));
+    b.handle.send(&json!({ "type": "settings_change", "id": "target", "value": "spotify:playlist:p" }));
+    b.handle.send(&click);
+    let Call::PlaylistAdd { id, uri, uris, .. } = b.next() else { panic!() };
+    assert_eq!((uri.as_str(), uris), ("spotify:playlist:p", vec!["spotify:track:one".to_string()]));
+    b.handle.send(&answer(id, Ok(json!({ "added": 1 }))));
+    assert_eq!(b.said(), "Saved Song one");
+}
 #[test]
 fn colors_of_extensions_are_on_top() {
     let mut colors = std::collections::BTreeMap::new();

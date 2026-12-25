@@ -59,6 +59,8 @@ impl Desk {
             Event::PickedExtension(None) => (),
             Event::PickedBackground(Some(path)) => self.set_custom_background(ctx, Some(&path)),
             Event::PickedBackground(None) => (),
+            Event::PickedTheme(Some(path)) => self.install_theme(ctx, std::path::Path::new(&path)),
+            Event::PickedTheme(None) => (),
             Event::PictureShared(result) => self.picture_shared(ctx, result),
             Event::DownloadProgress(uri, title, done, total) => self.download_progress(ctx, &uri, &title, done, total),
             Event::DownloadDone(uri, outcome) => self.download_done(ctx, &uri, outcome),

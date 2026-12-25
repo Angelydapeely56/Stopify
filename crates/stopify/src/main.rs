@@ -121,8 +121,7 @@ struct Stopify {
     stored_graphics: Graphics,
     stored_reduce: bool,
     stored_skin: Option<Skin>,
-    stored_theme: String,
-    stored_colors: themes::Palette,
+    stored_theme: css::Base,
     stored_window: Option<WindowBounds>,
     mini: mini::MiniWindow,
 }
@@ -523,9 +522,9 @@ impl Stopify {
         let skin = self.skin().unwrap_or_default();
         css::set_skin(skin);
         if let Some(d) = &self.desk {
-            css::set_preset(d.effective_theme(), d.extra.custom_colors);
+            css::set_base(d.theme_base());
         } else {
-            css::set_preset(&self.stored_theme, self.stored_colors);
+            css::set_base(self.stored_theme);
         }
         Look::of(skin).apply(ctx);
         self.stored_graphics.apply(ctx, false, self.stored_reduce)
@@ -546,8 +545,8 @@ pub fn add_fonts(ctx: &mut Context) {
         ctx.text.add_font(font.to_vec());
     }
     ctx.text.set_locale(i18n::current().code());
-    ctx.text.sans = "Spotify Mix UI".into();
-    ctx.text.title = "Spotify Mix UI Title".into();
+    ctx.text.sans = themes::FONT.into();
+    ctx.text.title = themes::TITLE_FONT.into();
 }
 
 impl App for Stopify {
@@ -768,8 +767,7 @@ impl App for Stopify {
                     self.stored_graphics = d.extra.graphics;
                     self.stored_reduce = d.extra.reduce;
                     self.stored_skin = d.extra.skin;
-                    self.stored_theme = d.extra.theme.clone();
-                    self.stored_colors = d.extra.custom_colors;
+                    self.stored_theme = d.theme_base();
                     d.extra.local_recent.clear();
                     d.extra.hidden_recent.clear();
                     d.shutdown(ctx);
@@ -790,8 +788,7 @@ impl App for Stopify {
                 self.stored_graphics = d.extra.graphics;
                 self.stored_reduce = d.extra.reduce;
                 self.stored_skin = d.extra.skin;
-                self.stored_theme = d.extra.theme.clone();
-                self.stored_colors = d.extra.custom_colors;
+                self.stored_theme = d.theme_base();
                 d.shutdown(ctx);
                 self.desk = None;
                 self.connect(false);
@@ -816,6 +813,8 @@ impl App for Stopify {
                 d.go(Route::Files)
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("js")) {
                 d.install_extension(ctx, p)
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")) {
+                d.install_theme(ctx, p)
             } else if local_files::is_audio_file(p) {
                 d.add_file(p);
                 d.go(Route::Files)
@@ -898,8 +897,7 @@ fn run_app() -> Result<(), String> {
     let stored_graphics = stored.as_ref().map_or(Graphics::default(), |e| e.graphics);
     let stored_reduce = stored.as_ref().is_some_and(|e| e.reduce);
     let stored_skin = stored.as_ref().and_then(|e| e.skin);
-    let stored_colors = stored.as_ref().map(|e| e.custom_colors).unwrap_or_default();
-    let stored_theme = stored.as_ref().map(|e| e.theme.clone()).unwrap_or_default();
+    let stored_theme = stored.as_ref().map(|e| themes::Library::read().base(&e.theme, e.custom_colors)).unwrap_or_default();
     // Build Desk (including HTTP client, cached pages, and API fetches) on a background
     // thread concurrently with Win32 window creation and DX12 GPU/shader initialization.
     let (auth, rx, task) = if !signed_out().exists() {
@@ -969,7 +967,6 @@ fn run_app() -> Result<(), String> {
         stored_graphics,
         stored_reduce,
         stored_skin,
-        stored_colors,
         stored_theme,
         stored_window,
         mini: mini::MiniWindow::default(),
@@ -1046,6 +1043,7 @@ struct Desk {
     history_log: connect::History,
     media: Option<media::Media>,
     extensions: extensions::Extensions,
+    themes: themes::Library,
     hotkeys: Option<hotkeys::Hotkeys>,
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,

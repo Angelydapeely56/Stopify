@@ -58,6 +58,7 @@ pub enum Event {
     PickedDownloadFolder(Option<String>),
     PickedExtension(Option<String>),
     PickedBackground(Option<String>),
+    PickedTheme(Option<String>),
     PictureShared(listening::picture::Shared),
     /// Songs for an extension: its run, its request, and what they are for.
     ExtensionTracks(u64, u64, Vec<Track>, extensions::TrackUse),
@@ -269,6 +270,8 @@ impl Jobs {
                 (raw, stopify_core::user_data::data_dir().join("covers"))
             } else if let Some(raw) = url.strip_prefix("stopify-ext-asset:") {
                 (raw, stopify_core::user_data::data_dir().join("extensions"))
+            } else if let Some(raw) = url.strip_prefix(themes::PICTURE) {
+                (raw, themes::folder())
             } else {
                 return None;
             };
@@ -425,6 +428,10 @@ impl Jobs {
     pub fn pick_extension(&self) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::PickedExtension(native::pick_extension())));
+    }
+    pub fn pick_theme(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::PickedTheme(native::pick_theme())));
     }
     pub fn pick_background(&self) {
         let j = self.clone();

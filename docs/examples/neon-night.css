@@ -1,0 +1,29 @@
+/*
+ * @name Neon night
+ * @author Stopify
+ */
+
+:root {
+  /* Colors */
+  --bg-top: #1b1140;
+  --bg-bottom: #07050f;
+  --panel: #120c26;
+  --raised: #1f163d;
+  --hover: #2e2158;
+  --popup: #1f163d;
+  --text: #f4efff;
+  --muted: #b9add9;
+  --accent: #3df5c4;
+
+  /* Shapes and sizes */
+  --panel-radius: 4px;
+  --card-radius: 4px;
+  --button-radius: 6px;
+  --cover-radius: 2px;
+  --gap: 6px;
+  --row-height: 44px;
+  --cover-size: 180px;
+
+  /* Font */
+  --font: "Segoe UI";
+}

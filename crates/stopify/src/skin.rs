@@ -120,8 +120,8 @@ impl Desk {
             return;
         }
         self.extra.skin = Some(skin);
-        self.look = Look::of(skin);
         css::set_skin(skin);
+        self.look = Look::of(skin).themed(&css::active());
         self.look.apply(ctx);
         // Only one of the two keeps blurred covers.
         self.art.clear(ctx);

@@ -1187,8 +1187,9 @@ impl Desk {
         let bg = theme.surface_bg.unwrap_or_else(|| Color::white(0.052));
         let border = theme.surface_border.unwrap_or_else(|| Color::white(0.07));
         let fg = theme.text.unwrap_or(WHITE);
-        p.fill(a, 12., bg.fade(theme.surface_opacity.unwrap_or(1.0)));
-        p.stroke(a, 12., 1., border);
+        let radius = theme.card_radius.unwrap_or(12.);
+        p.fill(a, radius, bg.fade(theme.surface_opacity.unwrap_or(1.0)));
+        p.stroke(a, radius, 1., border);
         p.text(vec2(a.left() + 15., (a.center().y - l.size.y * 0.5).round()), &l, fg);
         self.v.settings_find.mark(ui, a, label);
         sub(a, w - size - 14., (a.height() * 0.5 - 17.).round(), size, 34.)

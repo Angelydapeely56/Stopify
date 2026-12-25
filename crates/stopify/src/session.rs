@@ -424,6 +424,7 @@ impl Desk {
             connect: p.connect,
             media: None,
             extensions: Default::default(),
+            themes: themes::Library::read(),
             hotkeys: None,
             jobs: p.jobs,
             rx: p.rx,

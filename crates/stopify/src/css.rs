@@ -1,4 +1,7 @@
-use crate::{model::Skin, themes::Preset};
+use crate::{
+    model::Skin,
+    themes::{Palette, Preset},
+};
 use rust_glass::{prelude::*, winit::window::Window};
 use stopify_core::user_data;
 use std::{
@@ -59,6 +62,38 @@ pub struct CustomTheme {
     pub hover: Option<Color>,
     /// Menus and dialogs where they are not glass.
     pub popup: Option<Color>,
+
+    /// Corner radii, in points.
+    pub panel_radius: Option<f32>,
+    pub card_radius: Option<f32>,
+    pub button_radius: Option<f32>,
+    pub cover_radius: Option<f32>,
+    /// Space between panels, height of a song, and width of a cover in a shelf.
+    pub gap: Option<f32>,
+    pub row_height: Option<f32>,
+    pub cover_size: Option<f32>,
+}
+
+/// What lies below the listener's own `custom.css`.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Base {
+    /// The colors of the version of the interface itself.
+    #[default]
+    Plain,
+    Preset(&'static Preset),
+    Palette(Palette),
+    /// One of the listener's theme files.
+    File(CustomTheme),
+}
+impl Base {
+    pub fn colors(self, skin: Skin) -> CustomTheme {
+        match self {
+            Self::Plain => CustomTheme::default(),
+            Self::Preset(preset) => preset.colors(skin),
+            Self::Palette(palette) => palette.theme(skin),
+            Self::File(theme) => theme.completed(skin),
+        }
+    }
 }
 
 impl CustomTheme {
@@ -95,6 +130,24 @@ impl CustomTheme {
             ..Default::default()
         }
     }
+    /// A theme that names only a few colors gets the others from them.
+    fn completed(self, skin: Skin) -> Self {
+        let ink = self.ink.or(self.bg_bottom);
+        let shared = Self { ink, play_bg: self.accent, play_color: ink, ..Default::default() };
+        let rest = match skin {
+            Skin::Glass => shared,
+            Skin::Spotify => Self {
+                button_bg: self.raised,
+                button_hover_bg: self.hover,
+                button_active_bg: self.text,
+                button_active_color: ink,
+                surface_bg: self.raised,
+                popup: self.raised,
+                ..shared
+            },
+        };
+        self.over(rest)
+    }
     /// These colors, and those of `base` where there are none.
     pub fn over(self, base: Self) -> Self {
         macro_rules! merge {
@@ -104,7 +157,8 @@ impl CustomTheme {
             button_bg button_bg_bottom button_hover_bg button_color button_border button_opacity
             button_active_bg button_active_bg_bottom button_active_color play_bg play_bg_bottom play_color
             icon_color icon_hover_bg surface_bg surface_bg_bottom surface_border surface_opacity
-            glass_tint glass_opacity blur panel raised hover popup)
+            glass_tint glass_opacity blur panel raised hover popup
+            panel_radius card_radius button_radius cover_radius gap row_height cover_size)
     }
 }
 
@@ -113,8 +167,7 @@ thread_local! {
     /// What the listener's own file says, without the colors of the version below it.
     static OWN: Cell<CustomTheme> = Cell::new(CustomTheme::default());
     static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
-    static CUSTOM: Cell<Option<crate::themes::Palette>> = const { Cell::new(None) };
-    static PRESET: Cell<Option<&'static Preset>> = const { Cell::new(None) };
+    static BASE: Cell<Base> = const { Cell::new(Base::Plain) };
     /// Colors set by extensions.
     static ADDED: Cell<CustomTheme> = Cell::new(CustomTheme::default());
 }
@@ -125,12 +178,7 @@ pub fn active() -> CustomTheme {
 
 pub fn set_active(theme: CustomTheme) {
     OWN.set(theme);
-    let mut theme = ADDED.get().over(theme);
-    if let Some(colors) = CUSTOM.get() {
-        theme = theme.over(colors.theme(SKIN.get()))
-    } else if let Some(preset) = PRESET.get() {
-        theme = theme.over(preset.colors(SKIN.get()))
-    }
+    let mut theme = ADDED.get().over(theme).over(BASE.get().colors(SKIN.get()));
     if spotify() {
         theme = theme.over(CustomTheme::spotify())
     }
@@ -148,12 +196,8 @@ pub fn set_skin(skin: Skin) {
     }
 }
 
-/// Puts one of [`crate::themes::PRESETS`] below the listener's own colors. An unknown id takes it away.
-pub fn set_preset(id: &str, palette: crate::themes::Palette) {
-    let custom = (id == "custom").then_some(palette);
-    let changed = CUSTOM.replace(custom) != custom;
-    let next = crate::themes::find(id);
-    if PRESET.replace(next).map(|p| p.id) != next.map(|p| p.id) || changed {
+pub fn set_base(base: Base) {
+    if BASE.replace(base) != base {
         set_active(OWN.get())
     }
 }
@@ -198,6 +242,10 @@ const TEMPLATE_CSS: &str = r#"/* Stopify Custom CSS — changes apply immediatel
  *   --panel: #1e1e2e;
  *   --raised: #313244;
  *   --popup: #313244;
+ *   --panel-radius: 8px;
+ *   --button-radius: 6px;
+ *   --cover-radius: 4px;
+ *   --row-height: 44px;
  * }
  *
  * body {
@@ -699,6 +747,22 @@ pub fn from_vars<'a>(vars: impl Iterator<Item = &'a std::collections::BTreeMap<S
 }
 
 fn apply_var(t: &mut CustomTheme, name: &str, val: &str) -> bool {
+    // Within what every page has room for.
+    let size = match name {
+        "--panel-radius" => Some((&mut t.panel_radius, 0., 40.)),
+        "--card-radius" => Some((&mut t.card_radius, 0., 30.)),
+        "--button-radius" => Some((&mut t.button_radius, 0., 30.)),
+        "--cover-radius" => Some((&mut t.cover_radius, 0., 40.)),
+        "--gap" => Some((&mut t.gap, 4., 28.)),
+        "--row-height" => Some((&mut t.row_height, 38., 64.)),
+        "--cover-size" => Some((&mut t.cover_size, 120., 260.)),
+        _ => None,
+    };
+    if let Some((slot, least, most)) = size {
+        let value = parse_px(val).map(|v| v.clamp(least, most));
+        *slot = value.or(*slot);
+        return value.is_some();
+    }
     match name {
         "--bg-color" | "--background" | "--background-color" => {
             if let Some((top, bottom)) = parse_gradient(val) {

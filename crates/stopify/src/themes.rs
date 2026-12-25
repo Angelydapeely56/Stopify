@@ -1,9 +1,17 @@
 //! The color themes that come with the app. They work in both versions of the interface, and the
-//! listener's own `custom.css` goes on top of them.
+//! listener's own `custom.css` goes on top of them. [`files`] has the themes that listeners make.
 use super::*;
-use css::CustomTheme;
+use css::{Base, CustomTheme};
+
+mod editor;
+mod files;
+pub use files::{folder, is_own, Library, PICTURE};
+
+pub const FONT: &str = "Spotify Mix UI";
+pub const TITLE_FONT: &str = "Spotify Mix UI Title";
 
 /// The colors a theme is made of, from the darkest surface to the lightest text.
+#[derive(PartialEq)]
 pub struct Preset {
     /// What the settings store. Never change one.
     pub id: &'static str,
@@ -137,9 +145,13 @@ fn grid(w: f32) -> (usize, f32, f32) {
     (5, card, (card - 16.) * 0.52 + 8. + NAME)
 }
 
-fn cards_height(w: f32, expanded: bool) -> f32 {
+/// How many themes are shown. Those of the listener always are.
+fn shown(own: usize, expanded: bool) -> usize {
+    if expanded { own + PRESETS.len() + 1 } else { (own + 1).next_multiple_of(5) }
+}
+fn cards_height(w: f32, own: usize, expanded: bool) -> f32 {
     let (columns, _, h) = grid(w);
-    let rows = if expanded { (PRESETS.len() + 1).div_ceil(columns) } else { 1 };
+    let rows = shown(own, expanded).div_ceil(columns);
     rows as f32 * (h + GAP) - GAP
 }
 /// A window in the colors of a theme.
@@ -171,13 +183,15 @@ fn preview(ui: &mut Ui, a: Rect, theme: &CustomTheme) {
     p.fill(at(37., 41.8, 4.6, 4.6), Corner::Capsule, accent);
 }
 /// Every theme. Returns the id of the one that was pressed.
-fn cards(ui: &mut Ui, a: Rect, on: &str, expanded: bool) -> Option<&'static str> {
+fn cards(ui: &mut Ui, a: Rect, on: &str, own: &Library, expanded: bool) -> Option<String> {
     let (columns, w, h) = grid(a.width());
-    let on = if on == "custom" { on } else { find(on).map_or("", |p| p.id) };
+    let on = if on == "custom" || own.find(on).is_some() { on } else { find(on).map_or("", |p| p.id) };
     let mut picked = None;
+    let skin = if css::spotify() { Skin::Spotify } else { Skin::Glass };
     let all = std::iter::once(("", tr("Default"), CustomTheme::default()))
-        .chain(PRESETS.iter().map(|p| (p.id, p.name, p.colors(if css::spotify() { Skin::Spotify } else { Skin::Glass }))));
-    for (n, (id, name, theme)) in all.take(if expanded { PRESETS.len() + 1 } else { 5 }).enumerate() {
+        .chain(own.list.iter().map(|t| (t.id.as_str(), t.name.as_str(), Base::File(t.colors).colors(skin))))
+        .chain(PRESETS.iter().map(|p| (p.id, p.name, p.colors(skin))));
+    for (n, (id, name, theme)) in all.take(shown(own.list.len(), expanded)).enumerate() {
         let b = sub(a, (n % columns) as f32 * (w + GAP), (n / columns) as f32 * (h + GAP), w, h);
         let (r, hover) = hit(ui, ("theme", id), b, name);
         let t = ui.ctx.animate_bool(r.id.with("on"), on == id, Tuning::SNAP);
@@ -197,7 +211,7 @@ fn cards(ui: &mut Ui, a: Rect, on: &str, expanded: bool) -> Option<&'static str>
             rust_glass::widgets::popup::tooltip(ui.ctx, r.id, b, name);
         }
         if r.clicked() {
-            picked = Some(id)
+            picked = Some(id.to_owned())
         }
     }
     picked
@@ -206,9 +220,9 @@ fn cards(ui: &mut Ui, a: Rect, on: &str, expanded: bool) -> Option<&'static str>
 impl Desk {
     pub fn theme_settings(&mut self, ui: &mut Ui) {
         let expanded = self.v.all_themes;
-        let a = row(ui, cards_height(ui.available_width(), expanded));
-        if let Some(id) = cards(ui, a, self.effective_theme(), expanded) {
-            self.set_theme(ui.ctx, id);
+        let a = row(ui, cards_height(ui.available_width(), self.themes.list.len(), expanded));
+        if let Some(id) = cards(ui, a, self.effective_theme(), &self.themes, expanded) {
+            self.set_theme(ui.ctx, &id);
         }
         let custom = self.extra.theme == "custom";
         let a = row(ui, 38.);
@@ -253,6 +267,7 @@ impl Desk {
                 ui.ctx.request_repaint();
             }
         }
+        self.own_themes(ui);
 
         // Custom background image (works in both Liquid Glass and Spotify themes).
         ui.space(6.);
@@ -311,10 +326,28 @@ impl Desk {
         settings::setting_hint(ui, tr("Use a custom wallpaper image in both Liquid Glass and Spotify themes."));
     }
 
+    pub fn theme_base(&self) -> Base {
+        self.themes.base(self.effective_theme(), self.extra.custom_colors)
+    }
+
+    /// What Settings calls the chosen theme.
+    pub fn theme_name(&self) -> String {
+        match self.extra.theme.as_str() {
+            "custom" => tr("Custom theme").to_owned(),
+            id => match self.themes.find(id) {
+                Some(theme) => theme.name.clone(),
+                None => find(id).map_or(tr("Default"), |t| t.name).to_owned(),
+            },
+        }
+    }
+
     pub fn set_theme(&mut self, ctx: &mut Context, id: &str) {
         self.manual_theme();
         self.extra.theme = id.to_owned();
-        css::set_preset(id, self.extra.custom_colors);
+        if let Some(skin) = self.themes.find(id).and_then(|t| t.layout).filter(|s| *s != self.extra.skin.unwrap_or_default()) {
+            self.set_skin(ctx, skin);
+        }
+        css::set_base(self.theme_base());
         self.save();
         ctx.request_repaint()
     }
@@ -368,12 +401,12 @@ mod tests {
         let nord = find("nord").unwrap();
         for skin in Skin::ALL.map(|s| s.0) {
             css::set_skin(skin);
-            css::set_preset("nord", Palette::default());
+            css::set_base(Base::Preset(nord));
             css::set_active(CustomTheme { accent: Some(Color::hex(0xff0000)), ..Default::default() });
             let t = css::active();
             assert_eq!(t.accent, Some(Color::hex(0xff0000)));
             assert_eq!((t.text, t.panel), (Some(Color::hex(nord.text)), Some(Color::hex(nord.panel))));
-            css::set_preset("", Palette::default());
+            css::set_base(Base::Plain);
             assert_ne!(css::active().panel, Some(Color::hex(nord.panel)));
             css::set_active(CustomTheme::default());
         }

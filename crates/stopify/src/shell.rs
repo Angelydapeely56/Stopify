@@ -342,27 +342,27 @@ impl Desk {
         let preview_input = self.v.enlarged_art.is_some().then(|| std::mem::take(&mut ctx.input));
         let show_news = self.begin(ctx);
         css::set_skin(self.extra.skin.unwrap_or_default());
-        css::set_preset(&self.extra.theme, self.extra.custom_colors);
+        self.theme_step(ctx);
         self.look.apply(ctx);
         self.extra.graphics.apply(ctx, self.extra.eco, self.extra.reduce);
         css::apply_to_context(ctx, ACCENT);
         if css::spotify() {
             let all = ctx.screen;
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
-            if let Some(bg) = self.extra.custom_background.clone() {
-                self.art.custom_wallpaper(ctx, &self.jobs, &bg, self.extra.custom_background_dim);
+            if let Some((art, dim)) = self.background_picture() {
+                self.art.custom_wallpaper(ctx, &self.jobs, &art, dim);
             }
             self.spotify_layout(ctx)
         } else {
-            if let Some(bg) = self.extra.custom_background.clone() {
+            if let Some((art, dim)) = self.background_picture() {
                 let all = ctx.screen;
                 ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::hex(0x141419)));
-                if !self.art.custom_wallpaper(ctx, &self.jobs, &bg, self.extra.custom_background_dim)
+                if !self.art.custom_wallpaper(ctx, &self.jobs, &art, dim)
                     && self.extra.graphics != Graphics::Off
                 {
                     self.backdrop(ctx, g);
                 }
-            } else if self.extra.theme == "custom" && self.extra.graphics == Graphics::Off {
+            } else if css::active().bg_bottom.is_some() && themes::is_own(&self.extra.theme) && self.extra.graphics == Graphics::Off {
                 let all = ctx.screen;
                 let theme = css::active();
                 ctx.background().gradient(all, 0., theme.bg_top.unwrap_or(Color::BLACK), theme.bg_bottom.unwrap_or(Color::BLACK), vec2(0.25, 1.));
