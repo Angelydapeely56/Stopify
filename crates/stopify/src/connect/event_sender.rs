@@ -287,14 +287,14 @@ impl History {
                     _ = tick.tick() => {}
                 }
                 let user = session.username().filter(|u| !u.is_empty());
-                let report = tracker.observe(&player.snapshot(), Instant::now(), timestamp());
+                let report = tracker.observe(&player.snapshot(), Instant::now(), now_ms());
                 if let Some((report, user)) = report.filter(|_| *flag.borrow()).zip(user.clone()) {
                     outbox.add(report, user);
                 }
                 if busy || Instant::now() < again {
                     continue;
                 }
-                let Some(next) = user.and_then(|user| outbox.next(&user, timestamp())) else { continue };
+                let Some(next) = user.and_then(|user| outbox.next(&user, now_ms())) else { continue };
                 busy = true;
                 let (session, results) = (session.clone(), results.clone());
                 let (install, device_id) = (outbox.install, device_id.clone());
@@ -304,7 +304,7 @@ impl History {
                 });
             }
             // What plays now is sent with the next start.
-            let report = tracker.finish(Instant::now(), timestamp()).filter(|_| *flag.borrow());
+            let report = tracker.finish(Instant::now(), now_ms()).filter(|_| *flag.borrow());
             if let Some((report, user)) = report.zip(session.username().filter(|u| !u.is_empty())) {
                 outbox.add(report, user);
             }

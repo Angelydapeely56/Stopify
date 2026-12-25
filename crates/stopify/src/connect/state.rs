@@ -253,7 +253,7 @@ impl Publisher {
         }
         let r = &mut self.request;
         r.message_id = r.message_id.wrapping_add(1);
-        r.client_side_timestamp = timestamp();
+        r.client_side_timestamp = now_ms();
         r.put_state_reason = if was_active && !is_active {
             PutStateReason::BECAME_INACTIVE
         } else if old.volume != s.volume && (!is_active || !changed) {

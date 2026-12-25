@@ -349,6 +349,17 @@ pub async fn load_show(
     limit: u64,
 ) -> Result<ShowPage, SpotifyError> {
     let show = load_show_metadata(pf, uri).await?;
+    catalog_page(pf, uri, show, offset, limit).await
+}
+
+/// A page of episodes in the order of the catalog.
+async fn catalog_page(
+    pf: &Pathfinder,
+    uri: &str,
+    show: Show,
+    offset: u64,
+    limit: u64,
+) -> Result<ShowPage, SpotifyError> {
     let mut page = ShowPage {
         show,
         ..Default::default()
@@ -373,20 +384,13 @@ pub async fn load_show_oldest(
     limit: u64,
 ) -> Result<ShowPage, SpotifyError> {
     let show = load_show_metadata(pf, uri).await?;
+    if limit == 0 || show.is_audiobook || !show.is_podcast {
+        return catalog_page(pf, uri, show, offset, limit).await;
+    }
     let mut page = ShowPage {
         show,
         ..Default::default()
     };
-    if limit == 0 || (!page.show.is_audiobook && !page.show.is_podcast) {
-        return Ok(page);
-    }
-    if page.show.is_audiobook {
-        let chunk = load_episode_chunk(pf, uri, &page.show, offset, limit).await?;
-        page.total_episodes = chunk.total_episodes;
-        page.next_offset = chunk.next_offset;
-        page.episodes = chunk.episodes;
-        return Ok(page);
-    }
     let probe = load_episode_chunk(pf, uri, &page.show, 0, if offset == 0 { limit } else { 1 }).await?;
     page.total_episodes = probe.total_episodes;
     let Some((server_offset, take)) = oldest_page(page.total_episodes, offset, limit) else {

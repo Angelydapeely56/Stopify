@@ -2,6 +2,7 @@ use crate::cache::AudioCache;
 use crate::client::ApiClient;
 use crate::error::SpotifyError;
 use crate::playplay::{PlayPlayEngine, PLAYPLAY_TOKEN, PLAYPLAY_VERSION};
+use crate::util::{now_ms, percent_encode};
 use crate::proto::{
     field_bytes, field_string, field_varint, first_bytes, first_varint, parse_fields,
 };
@@ -12,7 +13,7 @@ use stopify_audio::{GrowingAudio, Loudness};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const PLAYPLAY_APP_VERSION: &str = "130800620";
@@ -455,7 +456,7 @@ impl SpClient {
 
     /// `[verified]` GET /playlist/v2/user/{username}/rootlist?format=json
     pub async fn rootlist_v2_json(&self, username: &str) -> Result<Value, SpotifyError> {
-        let encoded = encode_segment(username);
+        let encoded = percent_encode(username);
         let url = format!("{SPCLIENT_BASE}{PATH_ROOTLIST_V2}{encoded}/rootlist?format=json");
         self.api.get_json(&url).await
     }
@@ -466,7 +467,7 @@ impl SpClient {
         username: &str,
         body: &Value,
     ) -> Result<Value, SpotifyError> {
-        let encoded = encode_segment(username);
+        let encoded = percent_encode(username);
         let url =
             format!("{SPCLIENT_BASE}{PATH_ROOTLIST_V2}{encoded}{PATH_ROOTLIST_CHANGES}");
         self.api.post_json(&url, body).await
@@ -487,7 +488,7 @@ impl SpClient {
         let id = playlist_uri
             .strip_prefix("spotify:playlist:")
             .unwrap_or(playlist_uri);
-        let url = format!("{SPCLIENT_BASE}{PATH_PLAYLIST_V2}{}{PATH_PLAYLIST_CHANGES}", encode_segment(id));
+        let url = format!("{SPCLIENT_BASE}{PATH_PLAYLIST_V2}{}{PATH_PLAYLIST_CHANGES}", percent_encode(id));
         self.api.post_json(&url, body).await
     }
 
@@ -531,7 +532,7 @@ impl SpClient {
         field_bytes(&mut body, 2, &profile);
         let url = format!(
             "{SPCLIENT_BASE}/identity/v3/user/username/{}",
-            encode_segment(username)
+            percent_encode(username)
         );
         self.api
             .post_bytes_with_headers(
@@ -557,7 +558,7 @@ impl SpClient {
     ) -> Result<Vec<u8>, SpotifyError> {
         let url = format!(
             "{SPCLIENT_BASE}{PATH_USER_PROFILE_V3}{}?playlist_limit={playlists}&artist_limit={artists}&episode_limit={episodes}",
-            encode_segment(username)
+            percent_encode(username)
         );
         self.api
             .get_bytes(&url, "application/x-protobuf")
@@ -568,7 +569,7 @@ impl SpClient {
     pub async fn profile_followers_proto(&self, username: &str) -> Result<Vec<u8>, SpotifyError> {
         let url = format!(
             "{SPCLIENT_BASE}{PATH_USER_PROFILE_V3}{}/followers",
-            encode_segment(username)
+            percent_encode(username)
         );
         self.api
             .get_bytes(&url, "application/x-protobuf")
@@ -579,7 +580,7 @@ impl SpClient {
     pub async fn profile_following_proto(&self, username: &str) -> Result<Vec<u8>, SpotifyError> {
         let url = format!(
             "{SPCLIENT_BASE}{PATH_USER_PROFILE_V3}{}/following",
-            encode_segment(username)
+            percent_encode(username)
         );
         self.api
             .get_bytes(&url, "application/x-protobuf")
@@ -868,10 +869,7 @@ impl SpClient {
         file_id_hex: &str,
         client_token: &str,
     ) -> Result<Vec<u8>, SpotifyError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now = now_ms() / 1000;
         let mut body = Vec::new();
         field_varint(&mut body, 1, PLAYPLAY_VERSION as u64);
         field_bytes(&mut body, 2, &PLAYPLAY_TOKEN);
@@ -1275,7 +1273,7 @@ impl SpClient {
         }
         let url = format!(
             "{SPCLIENT_BASE}{PATH_TRACK_PLAYBACK_MEDIA}{}?manifestFileFormat=file_ids_mp3",
-            encode_segment(uri)
+            percent_encode(uri)
         );
         let v = self.api.get_json(&url).await.ok()?;
         playback_audio_uri(&v, uri)
@@ -1408,18 +1406,6 @@ pub fn parse_autoplay_context(raw: &[u8]) -> Result<AutoplayContext, SpotifyErro
         });
     }
     Ok(AutoplayContext { uri, title, tracks })
-}
-
-fn encode_segment(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

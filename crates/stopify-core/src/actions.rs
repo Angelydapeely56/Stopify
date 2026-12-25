@@ -13,15 +13,8 @@ use crate::client::ApiClient;
 use crate::error::SpotifyError;
 use crate::pathfinder::Pathfinder;
 use crate::spclient::SpClient;
+use crate::util::now_ms;
 use serde_json::{json, Map, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 async fn web(api: &ApiClient, operation: &str, variables: Value) -> Result<Value, SpotifyError> {
     Pathfinder::new(api.clone())

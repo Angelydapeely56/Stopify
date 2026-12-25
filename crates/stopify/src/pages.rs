@@ -1203,11 +1203,6 @@ impl Desk {
         text(ui, sub(b, 0., line, w, 20.), &facts, 14., Weight::Regular, MUTED);
         let about = [&p.pronouns, &p.location].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ");
         text(ui, sub(b, 0., line + 20., w, 20.), &about, 14., Weight::Regular, MUTED);
-        let uname = if !p.username.is_empty() {
-            p.username.clone()
-        } else {
-            route.uri().strip_prefix("spotify:user:").unwrap_or(route.uri()).to_string()
-        };
         if !p.is_current_user {
             let on = p.is_following;
             if pill(ui, "follow", sub(b, 0., z - 40., 126., 36.), if on { tr("Following") } else { tr("Follow") }, Some(if on { Icon::Check } else { Icon::Plus }), false) {
@@ -1218,7 +1213,11 @@ impl Desk {
                 self.change(ui.ctx, Change::Follow(uri, !on))
             }
         }
-        let _ = uname;
+        self.profile_shelves(ui, p);
+    }
+
+    /// What a listener shows below the header of their profile.
+    fn profile_shelves(&mut self, ui: &mut Ui, p: &UserProfileView) {
         let bio = strip_html(&p.bio);
         if !bio.is_empty() {
             ui.space(12.);
@@ -1232,12 +1231,18 @@ impl Desk {
                 &p.top_artists,
             );
         }
-        for (label, cards) in [("Public Playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
+        let shelves = [
+            ("Public Playlists", &p.public_playlists),
+            ("Recently played artists", &p.recent_artists),
+            ("Followers", &p.followers_list),
+            ("Following", &p.following_list),
+        ];
+        for (label, cards) in shelves {
             if !cards.is_empty() {
                 self.shelf_strip_with(ui, tr(label), None, cards);
             }
         }
-        if [&p.top_artists, &p.public_playlists, &p.recent_artists, &p.followers_list, &p.following_list].iter().all(|l| l.is_empty()) {
+        if p.top_artists.is_empty() && shelves.iter().all(|(_, cards)| cards.is_empty()) {
             state(ui, Icon::User, tr("Nothing shared"), tr("This listener has no public playlists"), None);
         }
     }
@@ -1359,27 +1364,7 @@ impl Desk {
                 self.popup(ui.ctx, Menu::Profile { username: uname, own: false })
             }
         }
-        let bio = strip_html(&p.bio);
-        if !bio.is_empty() {
-            ui.space(12.);
-            self.blurb(ui, "bio", &bio, 3)
-        }
-        if !p.top_artists.is_empty() {
-            self.shelf_strip_with(
-                ui,
-                tr("Top artists this month"),
-                Some(tr("Only visible to you")),
-                &p.top_artists,
-            );
-        }
-        for (label, cards) in [("Public Playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
-            if !cards.is_empty() {
-                self.shelf_strip_with(ui, tr(label), None, cards);
-            }
-        }
-        if [&p.top_artists, &p.public_playlists, &p.recent_artists, &p.followers_list, &p.following_list].iter().all(|l| l.is_empty()) {
-            state(ui, Icon::User, tr("Nothing shared"), tr("This listener has no public playlists"), None);
-        }
+        self.profile_shelves(ui, p);
     }
 
     // ----- search -----
@@ -1415,6 +1400,26 @@ impl Desk {
             )
         }
     }
+    /// The list of songs a search found, under `title`.
+    fn song_results(&mut self, ui: &mut Ui, route: &Route, s: &SearchData, title: &str) {
+        section_title(ui, title);
+        ui.space(8.);
+        self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
+        let art = ui.available_width() >= TIGHT;
+        self.rows(
+            ui,
+            Rows {
+                name: tr("Search"),
+                uri: "",
+                tracks: &s.tracks,
+                order: None,
+                own: None,
+                limit: usize::MAX,
+                art,
+            },
+        );
+        self.search_more(ui, route, s, SearchGroup::Tracks);
+    }
     fn results(&mut self, ui: &mut Ui, s: &SearchData) {
         ui.spacing = 0.;
         let filter = self.v.search_filter.min(SEARCH_FILTERS.len() - 1);
@@ -1445,46 +1450,14 @@ impl Desk {
                 self.best_results(ui, s, &kinds);
                 if s.tracks.len() > shown {
                     ui.space(24.);
-                    section_title(ui, tr("All songs"));
-                    ui.space(8.);
-                    self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
-                    let art = ui.available_width() >= TIGHT;
-                    self.rows(
-                        ui,
-                        Rows {
-                            name: tr("Search"),
-                            uri: "",
-                            tracks: &s.tracks,
-                            order: None,
-                            own: None,
-                            limit: usize::MAX,
-                            art,
-                        },
-                    );
-                    self.search_more(ui, &route, s, SearchGroup::Tracks);
+                    self.song_results(ui, &route, s, tr("All songs"));
                 }
             }
             1 => {
                 if s.tracks.is_empty() {
                     return self.empty_filter(ui, filter);
                 }
-                section_title(ui, tr("Tracks"));
-                ui.space(8.);
-                self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
-                let art = ui.available_width() >= TIGHT;
-                self.rows(
-                    ui,
-                    Rows {
-                        name: tr("Search"),
-                        uri: "",
-                        tracks: &s.tracks,
-                        order: None,
-                        own: None,
-                        limit: usize::MAX,
-                        art,
-                    },
-                );
-                self.search_more(ui, &route, s, SearchGroup::Tracks);
+                self.song_results(ui, &route, s, tr("Tracks"));
             }
             6 => {
                 if s.episodes.is_empty() {

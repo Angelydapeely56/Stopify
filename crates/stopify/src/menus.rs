@@ -1,7 +1,13 @@
 use super::*;
-use actions::{PlaylistPosition as Position, RootlistPosition as Root};
+use stopify_core::actions::{PlaylistPosition as Position, RootlistPosition as Root};
 use changes::Change;
+use dialogs::{add_dialog, sign_out_dialog};
 use rust_glass::geometry::smoothstep;
+
+mod actions;
+mod dialogs;
+mod options;
+mod submenu;
 
 pub struct MenuExit {
     at: f64,
@@ -75,6 +81,10 @@ impl Menu {
         } else {
             Self::Library(item.clone())
         }
+    }
+    /// A box in the middle of the window, in place of a list of actions. Signing out has its own.
+    fn is_dialog(&self) -> bool {
+        matches!(self, Edit { .. } | Delete(..) | PlaylistAdd(..) | Clear | ProfileEdit { .. } | Message { .. })
     }
     fn key(&self) -> String {
         match self {
@@ -305,6 +315,7 @@ fn profile_link(username: &str) -> String {
 const ROW_H: f32 = 38.;
 const DIVIDER_H: f32 = 9.;
 const MENU_PAD: f32 = 10.;
+const DIALOG_PAD: f32 = 22.;
 const PICK_W: f32 = 300.;
 
 enum PickAction {
@@ -361,548 +372,6 @@ impl Desk {
             },
         );
     }
-    fn favorite_entry(&self, uri: &str, name: &str) -> Entry {
-        let favorite = self.favorite_artists().iter().any(|c| c.uri == uri);
-        Entry::new(
-            Icon::Heart,
-            if favorite { tr("Remove from favorites") } else { tr("Add to favorite artists") },
-            Do::FavoriteArtist(uri.into(), name.into()),
-        )
-    }
-
-    fn options(&self, m: &Menu, ctx: &Context) -> Vec<Entry> {
-        let mut list = Vec::new();
-        match m {
-            ShuffleStyle => {
-                use stopify_player::ShuffleMode;
-                for (mode, label) in Self::shuffle_choices() {
-                    let icon = if mode == self.shuffle_mode() { Icon::Check } else { Icon::Shuffle };
-                    let hint = match mode {
-                        ShuffleMode::Random => tr("Any order"),
-                        ShuffleMode::Balanced => tr("Space out artists"),
-                        ShuffleMode::Fresh => tr("Less recent first"),
-                    };
-                    list.push(Entry::new(icon, label, Do::ShuffleMode(mode)).hint(hint));
-                }
-            }
-            Lyric { line, full } => {
-                if !line.trim().is_empty() {
-                    list.push(Entry::new(
-                        Icon::Copy,
-                        tr("Copy line"),
-                        Do::CopyText {
-                            text: line.trim().to_owned(),
-                            toast: "Copied line",
-                        },
-                    ));
-                }
-                if !full.is_empty() {
-                    list.push(Entry::new(
-                        Icon::Lyrics,
-                        tr("Copy full lyrics"),
-                        Do::CopyText {
-                            text: full.clone(),
-                            toast: "Copied lyrics",
-                        },
-                    ));
-                }
-            }
-            Create => {
-                for folder in [false, true] {
-                    list.push(Entry::new(
-                        if folder { Icon::Folder } else { Icon::Music },
-                        if folder {
-                            tr("New folder")
-                        } else {
-                            tr("New playlist")
-                        },
-                        Do::Next(Edit {
-                            uri: String::new(),
-                            name: String::new(),
-                            desc: String::new(),
-                            folder,
-                        }),
-                    ))
-                }
-            }
-            Song(t, src) => {
-                let track = (**t).clone();
-                let local = local_files::is_local_uri(&track.uri);
-                list.push(Entry::new(Icon::Play, tr("Play"), Do::PlayTrack));
-                list.push(Entry::new(Icon::Play, tr("Play once"), Do::PlayOnce));
-                list.push(Entry::new(Icon::Forward, tr("Play next"), Do::Queue(true)));
-                if !local {
-                    list.push(
-                        Entry::submenu(
-                            Icon::Plus,
-                            tr("Add to playlist"),
-                            SubKind::Pick(Box::new(track.clone())),
-                        )
-                        .divider(),
-                    );
-                    if track.uri.starts_with("spotify:track:") {
-                        let saved = self.saved(&track.uri);
-                        list.push(Entry::new(
-                            Icon::Heart,
-                            if saved {
-                                tr("Remove from Liked Songs")
-                            } else {
-                                tr("Add to Liked Songs")
-                            },
-                            Do::Change(Change::Like(track.clone(), !saved)),
-                        ));
-                    }
-                    list.push(Entry::new(
-                        Icon::Queue,
-                        tr("Add to queue"),
-                        Do::Queue(false),
-                    ));
-                } else {
-                    list.push(Entry::new(
-                        Icon::Queue,
-                        tr("Add to queue"),
-                        Do::Queue(false),
-                    ));
-                }
-                if !local && offline::can_download(&track) {
-                    list.push(Entry::new(
-                        Icon::Download,
-                        tr("Download"),
-                        Do::Export {
-                            tracks: vec![track.clone()],
-                            source: String::new(),
-                            pick: false,
-                        },
-                    ));
-                    list.push(Entry::new(
-                        Icon::Folder,
-                        tr("Download to…"),
-                        Do::Export {
-                            tracks: vec![track.clone()],
-                            source: String::new(),
-                            pick: true,
-                        },
-                    ));
-                }
-                let sleep =
-                    Entry::submenu(Icon::Clock, tr("Sleep timer"), SubKind::Sleep).divider();
-                list.push(if let Some(hint) = self.sleep_status() {
-                    sleep.hint(hint)
-                } else {
-                    sleep
-                });
-                if self.snoozed(&track) {
-                    list.push(Entry::new(Icon::Clock, tr("Stop snoozing"), Do::Snooze(0)));
-                } else {
-                    list.push(Entry::submenu(Icon::Clock, tr("Snooze song"), SubKind::Snooze));
-                }
-                if !local {
-                    list.push(
-                        Entry::new(
-                            Icon::Music,
-                            tr("Go to track radio"),
-                            Do::Radio {
-                                label: tf("{name} Radio", &[("name", &track.title)]),
-                                context: track.uri.clone(),
-                                seed: track.uri.clone(),
-                            },
-                        )
-                        .divider(),
-                    );
-                    let artists: Vec<ArtistRef> = track
-                        .artists
-                        .iter()
-                        .filter(|a| !a.uri.is_empty() && a.uri.starts_with("spotify:artist:"))
-                        .cloned()
-                        .collect();
-                    if artists.len() == 1 {
-                        list.push(Entry::new(
-                            Icon::User,
-                            tr("Go to artist"),
-                            Do::Open(Route::item(&artists[0].uri)),
-                        ));
-                    } else if artists.len() > 1 {
-                        list.push(Entry::submenu(
-                            Icon::User,
-                            tr("Go to artist"),
-                            SubKind::Artists(artists),
-                        ));
-                    }
-                    if let Some(al) = track.album.as_ref().filter(|a| !a.uri.is_empty()) {
-                        list.push(Entry::new(
-                            Icon::Layers,
-                            tr("Go to album"),
-                            Do::Open(Route::item(&al.uri)),
-                        ));
-                    }
-                    if track.uri.starts_with("spotify:track:") {
-                        list.push(Entry::new(
-                            Icon::Info,
-                            tr("View credits"),
-                            Do::Credits(Box::new(track.clone())),
-                        ));
-                    }
-                    if let Some((u, id)) = src {
-                        if let Some(Page::List(p)) =
-                            self.pages.get(&Route::item(u)).map(AsRef::as_ref)
-                        {
-                            if let Some(i) = p.uids.iter().position(|v| v == id) {
-                                let mv = |pos| Do::Change(Change::Move(u.clone(), id.clone(), pos));
-                                let mut added = false;
-                                let mut add = |entry: Entry| {
-                                    if !added {
-                                        list.push(Entry {
-                                            divider: true,
-                                            ..entry
-                                        });
-                                        added = true;
-                                    } else {
-                                        list.push(entry);
-                                    }
-                                };
-                                if self.playlist_sort_for(u, false).key == PlaylistSort::Custom {
-                                    if i > 0 {
-                                        add(Entry::new(
-                                            Icon::ChevronUp,
-                                            tr("Move up"),
-                                            mv(Position::BeforeUid(p.uids[i - 1].clone())),
-                                        ));
-                                        add(Entry::new(
-                                            Icon::ArrowUp,
-                                            tr("Move to top"),
-                                            mv(Position::Top),
-                                        ))
-                                    }
-                                    if i + 1 < p.uids.len() {
-                                        add(Entry::new(
-                                            Icon::ChevronDown,
-                                            tr("Move down"),
-                                            mv(Position::AfterUid(p.uids[i + 1].clone())),
-                                        ));
-                                        add(Entry::new(
-                                            Icon::Download,
-                                            tr("Move to bottom"),
-                                            mv(Position::Bottom),
-                                        ))
-                                    }
-                                }
-                                add(Entry::new(
-                                    Icon::Trash,
-                                    tr("Remove from playlist"),
-                                    Do::Change(Change::Remove(u.clone(), id.clone())),
-                                )
-                                .danger())
-                            }
-                        }
-                    }
-                    let shift = ctx.input.modifiers.shift;
-                    list.push(
-                        if shift {
-                            Entry::new(Icon::Copy, tr("Copy link"), Do::Copy(track.uri.clone()))
-                        } else {
-                            Entry::new(Icon::Share, tr("Share"), Do::Share(track.uri.clone()))
-                        }
-                        .divider(),
-                    );
-                }
-            }
-            Artist { uri, name } => {
-                let following = self.saved(uri);
-                list.push(Entry::new(
-                    if following { Icon::Check } else { Icon::Plus },
-                    if following {
-                        tr("Unfollow")
-                    } else {
-                        tr("Follow")
-                    },
-                    Do::Change(Change::Save(
-                        LibraryItem {
-                            uri: uri.clone(),
-                            kind: LibraryKind::Artist,
-                            name: name.clone(),
-                            ..Default::default()
-                        },
-                        !following,
-                    )),
-                ));
-                if !uri.is_empty() {
-                    list.push(self.favorite_entry(uri, name));
-                }
-                let blocked = self.artist_blocked(uri);
-                list.push(Entry::new(
-                    Icon::Minus,
-                    if blocked {
-                        tr("Allow this artist")
-                    } else {
-                        tr("Don't play this artist")
-                    },
-                    Do::BlockArtist {
-                        uri: uri.clone(),
-                        name: name.clone(),
-                        blocked: !blocked,
-                    },
-                ));
-                list.push(Entry::new(
-                    Icon::Music,
-                    tr("Go to artist radio"),
-                    Do::Radio {
-                        label: tf("{name} Radio", &[("name", &name)]),
-                        context: uri.clone(),
-                        seed: String::new(),
-                    },
-                ));
-                list.push(Entry::new(
-                    Icon::Warning,
-                    tr("Report"),
-                    Do::OpenUrl("https://support.spotify.com/content-policy-reporting/".into()),
-                ));
-                let shift = ctx.input.modifiers.shift;
-                list.push(if shift {
-                    Entry::new(Icon::Copy, tr("Copy link"), Do::Copy(uri.clone()))
-                } else {
-                    Entry::new(Icon::Share, tr("Share"), Do::Share(uri.clone()))
-                });
-            }
-            Library(i) if i.kind == LibraryKind::Folder => {
-                list.push(Entry::new(
-                    Icon::Folder,
-                    tr("Open folder"),
-                    Do::Open(Route::Library(i.uri.clone())),
-                ));
-                list.push(Entry::new(
-                    Icon::Pencil,
-                    tr("Rename"),
-                    Do::Next(Edit {
-                        uri: i.uri.clone(),
-                        name: i.name.clone(),
-                        desc: String::new(),
-                        folder: true,
-                    }),
-                ));
-                list.push(
-                    Entry::new(
-                        Icon::Trash,
-                        tr("Delete folder"),
-                        Do::Next(Delete(i.uri.clone(), i.name.clone())),
-                    )
-                    .danger(),
-                );
-            }
-            Library(_) | Details(..) => {
-                let (u, name, own, item) = match m {
-                    Library(i) => (
-                        &i.uri,
-                        &i.name,
-                        i.kind == LibraryKind::Playlist && i.subtitle == "You",
-                        Some(i),
-                    ),
-                    Details(u, n, b) => (u, n, *b, self.library().iter().find(|i| i.uri == *u)),
-                    _ => unreachable!(),
-                };
-                let u = match item.map(|i| i.kind) {
-                    Some(LibraryKind::LikedSongs) => LIKED.into(),
-                    Some(LibraryKind::YourEpisodes) => {
-                        format!("spotify:playlist:{YOUR_EPISODES_PLAYLIST_ID}")
-                    }
-                    _ => u.clone(),
-                };
-                list.push(Entry::new(
-                    Icon::Play,
-                    tr("Play"),
-                    Do::Play(Route::item(&u)),
-                ));
-                list.push(Entry::new(
-                    Icon::ChevronRight,
-                    tr("Open"),
-                    Do::Open(Route::item(&u)),
-                ));
-                if u.starts_with("spotify:artist:") {
-                    list.push(self.favorite_entry(&u, name));
-                }
-                if let Some(i) = item {
-                    list.push(Entry::new(
-                        Icon::Pin,
-                        if i.pinned {
-                            tr("Unpin")
-                        } else {
-                            tr("Pin to library")
-                        },
-                        Do::Pin(i.uri.clone(), !i.pinned),
-                    ));
-                    if i.kind == LibraryKind::Playlist {
-                        list.push(Entry::new(
-                            Icon::Folder,
-                            tr("Move to:"),
-                            Do::Next(Move(u.clone())),
-                        ))
-                    }
-                    if !own
-                        && !matches!(i.kind, LibraryKind::LikedSongs | LibraryKind::YourEpisodes)
-                    {
-                        list.push(Entry::new(
-                            Icon::Minus,
-                            tr("Remove from library"),
-                            Do::Change(Change::Save(i.clone(), false)),
-                        ))
-                    }
-                }
-                if own {
-                    list.push(Entry::new(
-                        Icon::Pencil,
-                        tr("Edit details"),
-                        Do::Edit(u.clone()),
-                    ));
-                    list.push(Entry::new(
-                        Icon::Eye,
-                        tr("Make public"),
-                        Do::Change(Change::Public(u.clone(), true)),
-                    ));
-                    list.push(Entry::new(
-                        Icon::User,
-                        tr("Make private"),
-                        Do::Change(Change::Public(u.clone(), false)),
-                    ));
-                    list.push(
-                        Entry::new(
-                            Icon::Trash,
-                            tr("Delete playlist"),
-                            Do::Next(Delete(u.clone(), name.clone())),
-                        )
-                        .danger(),
-                    );
-                }
-                if u.starts_with("spotify:playlist:")
-                    || u == LIKED
-                    || matches!(item.map(|i| i.kind), Some(LibraryKind::LikedSongs))
-                {
-                    list.push(Entry::new(
-                        Icon::Photo,
-                        tr("Set custom cover"),
-                        Do::Cover(u.clone()),
-                    ));
-                    if self.extra.playlist_covers.contains_key(&u) {
-                        list.push(Entry::new(
-                            Icon::Trash,
-                            tr("Remove custom cover"),
-                            Do::CoverReset(u.clone()),
-                        ));
-                    }
-                    if self
-                        .download
-                        .as_ref()
-                        .is_some_and(|d| canonical_uri(&d.uri) == canonical_uri(&u))
-                    {
-                        list.push(Entry::new(
-                            Icon::Close,
-                            tr("Cancel download"),
-                            Do::DownloadCancel(u.clone()),
-                        ));
-                    } else if self.is_downloaded(&u) {
-                        list.push(Entry::new(
-                            Icon::Trash,
-                            tr("Remove download"),
-                            Do::DownloadRemove(u.clone()),
-                        ));
-                    } else {
-                        list.push(Entry::new(
-                            Icon::Download,
-                            tr("Download for offline listening"),
-                            Do::Download(u.clone()),
-                        ));
-                    }
-                }
-                if matches!(m, Details(..)) {
-                    let exporting_here = self
-                        .v
-                        .export
-                        .as_ref()
-                        .is_some_and(|e| canonical_uri(&e.source) == canonical_uri(&u));
-                    if exporting_here {
-                        list.push(Entry::new(
-                            Icon::Close,
-                            tr("Cancel download"),
-                            Do::ExportCancel,
-                        ));
-                    }
-                    if let Some(tracks) = self.export_tracks_for(&u) {
-                        if !exporting_here {
-                            list.push(Entry::new(
-                                Icon::Download,
-                                tr("Download all tracks"),
-                                Do::Export {
-                                    tracks: tracks.clone(),
-                                    source: u.clone(),
-                                    pick: false,
-                                },
-                            ));
-                            list.push(Entry::new(
-                                Icon::Folder,
-                                tr("Download all to…"),
-                                Do::Export {
-                                    tracks: tracks.clone(),
-                                    source: u.clone(),
-                                    pick: true,
-                                },
-                            ));
-                        }
-                        if tracks.len() > 1 {
-                            list.push(Entry::new(
-                                Icon::CheckCircle,
-                                tr("Select tracks"),
-                                Do::SelectTracks(u.clone()),
-                            ));
-                        }
-                    }
-                }
-                list.push(Entry::new(Icon::Link, tr("Copy link"), Do::Copy(u)));
-            }
-            Move(u) => {
-                list.push(Entry::new(
-                    Icon::ArrowUp,
-                    tr("Top of library"),
-                    Do::Change(Change::Place(u.clone(), Root::Top)),
-                ));
-                list.push(Entry::new(
-                    Icon::Download,
-                    tr("Bottom of library"),
-                    Do::Change(Change::Place(u.clone(), Root::Bottom)),
-                ));
-                for f in self
-                    .library()
-                    .iter()
-                    .filter(|i| i.kind == LibraryKind::Folder)
-                {
-                    if let Some((_, hash)) = f.uri.rsplit_once(":folder:") {
-                        list.push(Entry::new(
-                            Icon::Folder,
-                            f.name.clone(),
-                            Do::Change(Change::Place(
-                                u.clone(),
-                                Root::BeforeUri(format!("spotify:end-group:{hash}")),
-                            )),
-                        ))
-                    }
-                }
-            }
-            Profile { username, own } => {
-                if *own {
-                    list.push(Entry::new(
-                        Icon::Pencil,
-                        tr("Edit profile"),
-                        Do::EditProfile(username.clone()),
-                    ));
-                }
-                list.push(Entry::new(
-                    Icon::Link,
-                    tr("Copy link to profile"),
-                    Do::CopyProfile(username.clone()),
-                ));
-            }
-            _ => (),
-        }
-        list
-    }
-
     fn dismiss_menu(&mut self, ctx: &mut Context, menu: Menu, confirmed: bool) {
         if matches!(menu, Edit { .. }) {
             self.v.create_add_track = None;
@@ -920,29 +389,17 @@ impl Desk {
         }
     }
 
-    /// What is in a menu, with the items of extensions at its end.
-    fn entries(&mut self, m: &Menu, ctx: &Context) -> Vec<Entry> {
-        let mut list = self.options(m, ctx);
-        let (uri, context) = match m {
-            Song(t, src) => (&t.uri, src.as_ref().map_or("", |s| &s.0)),
-            Artist { uri, .. } | Details(uri, ..) => (uri, ""),
-            Library(i) => (&i.uri, ""),
-            _ => return list,
-        };
-        let key = m.key();
-        self.extensions.open_menu(key.clone(), vec![uri.clone()], context.to_owned());
-        for (n, (run, id, name, icon, disabled)) in self.extensions.menu_items(&key).into_iter().enumerate() {
-            let mut entry = Entry::new(icon, name, Do::Extension(run, id));
-            entry.divider = n == 0;
-            if disabled {
-                entry.action = None
-            }
-            list.push(entry)
+    /// Dialogs sit in the middle of the window, menus where they were opened.
+    fn menu_area(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> Rect {
+        let size = Self::menu_size(ctx, m, entries);
+        if m.is_dialog() || matches!(m, Logout) {
+            Rect::from_center_size(ctx.screen.center(), size)
+        } else {
+            Rect::from_min_size(self.v.menu_pos, size).clamp_inside(ctx.screen.shrink(12.))
         }
-        list
     }
-    fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | PlaylistAdd(..) | Clear | ProfileEdit { .. } | Message { .. });
+    fn menu_size(ctx: &Context, m: &Menu, entries: &[Entry]) -> Vec2 {
+        let dialog = m.is_dialog();
         let w = if matches!(m, ProfileEdit { .. }) {
             448.
         } else if matches!(m, Message { sections, buttons, .. } if !sections.is_empty() || !buttons.is_empty()) {
@@ -954,7 +411,6 @@ impl Desk {
         } else {
             278.
         };
-        let pad = if dialog { 22. } else { MENU_PAD };
         let content: f32 = entries
             .iter()
             .enumerate()
@@ -980,130 +436,9 @@ impl Desk {
                 let bar = if progress.is_some() { 26. } else { 0. };
                 (lines as f32 * 22. + 156. + bar).clamp(200., 540.).min((ctx.screen.height() - 24.).max(200.))
             }
-            _ => (content + pad * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
+            _ => (content + MENU_PAD * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
         };
-        (w, h, pad)
-    }
-
-    /// A dismissed dialog never schedules a write, even if its page arrives later.
-    pub fn poll_playlist_add(&mut self, ctx: &mut Context) {
-        if self.v.menu_exit.is_some() { return; }
-        let Some(PlaylistAdd(item, track, AddCheck::Checking)) = &self.v.menu else { return };
-        // The menu handles clicks after this poll. Give Cancel and Escape priority
-        // if the load finishes in the same frame as the user's input.
-        if ctx.time > self.v.menu_time && (ctx.input.down || ctx.input.released || ctx.input.keys.iter().any(|(key, _)| *key == Key::Escape)) {
-            ctx.request_repaint();
-            return;
-        }
-        let route = Route::item(&item.uri);
-        let result = match self.pages.get(&route).map(AsRef::as_ref) {
-            _ if self.loading.contains_key(&route) && ctx.time - self.v.menu_time < 12. => {
-                ctx.request_repaint_after(Duration::from_millis(400));
-                return;
-            }
-            Some(Page::List(l)) => check_add(l, &track.uri),
-            _ => AddCheck::Incomplete,
-        };
-        if result == AddCheck::Ready {
-            if let Some(PlaylistAdd(item, track, _)) = self.v.menu.take() {
-                self.change(ctx, Change::Add(item.uri, *track, item.name));
-            }
-        } else if let Some(PlaylistAdd(_, _, status)) = &mut self.v.menu {
-            *status = result;
-        }
-        ctx.request_repaint();
-    }
-
-    fn pick_items(&self, pick: &PickState) -> Vec<LibraryItem> {
-        let source: Vec<LibraryItem> = if pick.folder.is_some() {
-            pick.items.clone().unwrap_or_default()
-        } else {
-            let recent = self.recent_playlists();
-            let mut items: Vec<_> = recent.iter().map(|p| {
-                self.library().iter().find(|item| item.uri == p.uri).unwrap_or(p).clone()
-            }).collect();
-            items.extend(self.library().iter().filter(|i| {
-                matches!(i.kind, LibraryKind::LikedSongs | LibraryKind::Playlist | LibraryKind::Folder)
-                    && !recent.iter().any(|p| p.uri == i.uri)
-            }).cloned());
-            items
-        };
-        let q = pick.query.trim().to_lowercase();
-        source
-            .into_iter()
-            .filter(|i| q.is_empty() || i.name.to_lowercase().contains(&q))
-            .collect()
-    }
-
-    fn submenu_size(&self, ctx: &Context, sub: &Submenu) -> Vec2 {
-        match sub {
-            Submenu::Snooze => vec2(190., ROW_H * 3. + MENU_PAD * 2. + 2.),
-            Submenu::Sleep => {
-                let rows = 7 + if self.v.sleep.is_some() { 1 } else { 0 };
-                let extra = if self.v.sleep.is_some() {
-                    DIVIDER_H
-                } else {
-                    0.
-                };
-                vec2(226., ROW_H * rows as f32 + extra + MENU_PAD * 2. + 2.)
-            }
-            Submenu::Artists(artists) => {
-                let rows = artists.len().max(1);
-                vec2(236., ROW_H * rows as f32 + MENU_PAD * 2. + 2.)
-            }
-            Submenu::Pick(pick) => {
-                let items = self.pick_items(pick);
-                let rows = if pick.loading || items.is_empty() {
-                    1
-                } else {
-                    items.len()
-                };
-                let list_h = (rows as f32 * ROW_H).min(ROW_H * 9.);
-                let back = if pick.folder.is_some() { 34. } else { 0. };
-                let h = MENU_PAD * 2. + 42. + back + ROW_H + 10. + list_h + 4.;
-                vec2(PICK_W, h.clamp(220., (ctx.screen.height() - 24.).max(220.)))
-            }
-        }
-    }
-
-    fn submenu_pos(ctx: &Context, anchor: Rect, size: Vec2) -> Vec2 {
-        let screen = ctx.screen.shrink(10.);
-        let x = if anchor.right() + 8. + size.x <= screen.right() {
-            anchor.right() + 8.
-        } else {
-            (anchor.left() - 8. - size.x).max(screen.left())
-        };
-        let y = anchor.top().min(screen.bottom() - size.y).max(screen.top());
-        vec2(x, y)
-    }
-
-    fn same_submenu(sub: &Submenu, kind: &SubKind) -> bool {
-        match (sub, kind) {
-            (Submenu::Sleep, SubKind::Sleep) => true,
-            (Submenu::Snooze, SubKind::Snooze) => true,
-            (Submenu::Artists(a), SubKind::Artists(b)) => {
-                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.uri == y.uri)
-            }
-            (Submenu::Pick(p), SubKind::Pick(t)) => p.track.uri == t.uri,
-            _ => false,
-        }
-    }
-
-    fn open_pick_folder(&mut self, folder: LibraryItem, request: u64) {
-        if let Some(Submenu::Pick(pick)) = self.v.submenu.as_mut() {
-            pick.folder = Some(folder);
-            pick.items = None;
-            pick.loading = true;
-            pick.error = None;
-            pick.query.clear();
-            pick.request = request;
-            pick.focus = true;
-        }
-        if let Some(Submenu::Pick(pick)) = self.v.submenu.as_ref() {
-            if let Some(folder) = &pick.folder {
-                self.jobs.library_folder(folder.uri.clone(), request);
-            }
-        }
+        vec2(w, h)
     }
 
     pub fn menu(&mut self, ctx: &mut Context) {
@@ -1121,17 +456,8 @@ impl Desk {
                 .rev()
                 .find(|(rect, _)| rect.contains(pointer))
                 .map(|(_, menu)| menu.clone());
-            let (w, h, _) = self.menu_dims(ctx, &m, &entries);
-            let area = if matches!(m, Edit { .. } | Delete(..) | PlaylistAdd(..) | Clear | Logout | ProfileEdit { .. } | Message { .. }) {
-                Rect::from_center_size(ctx.screen.center(), vec2(w, h))
-            } else {
-                Rect::from_min_size(self.v.menu_pos, vec2(w, h))
-                    .clamp_inside(ctx.screen.shrink(12.))
-            };
-            let sub_rect = self.v.submenu.as_ref().map(|sub| {
-                let size = self.submenu_size(ctx, sub);
-                Rect::from_min_size(self.v.submenu_pos, size).clamp_inside(ctx.screen.shrink(8.))
-            });
+            let area = self.menu_area(ctx, &m, &entries);
+            let sub_rect = self.v.submenu.as_ref().map(|sub| self.submenu_area(ctx, sub));
             let inside = area.contains(pointer) || sub_rect.is_some_and(|r| r.contains(pointer));
             if inside {
                 // Right-clicks inside the open dialog/menu belong to its fields.
@@ -1200,13 +526,8 @@ impl Desk {
             ctx.set_focus(None);
             ctx.request_repaint();
         }
-        let dialog = matches!(m, Edit { .. } | Delete(..) | PlaylistAdd(..) | Clear | ProfileEdit { .. } | Message { .. });
-        let (w, h, pad) = self.menu_dims(ctx, &m, &entries);
-        let area = if dialog {
-            Rect::from_center_size(ctx.screen.center(), vec2(w, h))
-        } else {
-            Rect::from_min_size(self.v.menu_pos, vec2(w, h)).clamp_inside(ctx.screen.shrink(12.))
-        };
+        let dialog = m.is_dialog();
+        let area = self.menu_area(ctx, &m, &entries);
         let block = ctx.layer(Id::new("scrim"), Order::Modal);
         ctx.interact(
             Id::new("block"),
@@ -1222,10 +543,7 @@ impl Desk {
             Color::black(if dialog { 0.52 * t } else { 0.14 * t }),
         );
         let mut submenu = self.v.submenu.take();
-        let sub_rect_now = submenu.as_ref().map(|sub| {
-            let size = self.submenu_size(ctx, sub);
-            Rect::from_min_size(self.v.submenu_pos, size).clamp_inside(ctx.screen.shrink(8.))
-        });
+        let sub_rect_now = submenu.as_ref().map(|sub| self.submenu_area(ctx, sub));
         let mut close = escape;
         if ctx.input.pressed {
             if let Some(p) = ctx.input.pointer {
@@ -1236,8 +554,7 @@ impl Desk {
         }
         let mut selected: Option<Do> = None;
         let mut pick_action: Option<PickAction> = None;
-        let mut open_sub: Option<(SubKind, Rect)> = None;
-        let mut plain_hover = false;
+        let mut rows = Rows::default();
         let offset = 1. - presence;
         let panel_rect = area.scale_from_center(1. - 0.08 * offset, 1. - 0.12 * offset);
         if dialog {
@@ -1246,7 +563,7 @@ impl Desk {
         Panel::new(("options", self.v.menu_time.to_bits()), panel_rect)
             .presence(1. - offset)
             .order(Order::Popup)
-            .padding(pad)
+            .padding(if dialog { DIALOG_PAD } else { MENU_PAD })
             .corner(if dialog { 24. } else { 22. })
             .show(ctx, |ui| {
                 if closing || close {
@@ -1254,374 +571,42 @@ impl Desk {
                 }
                 let a = ui.available();
                 match &mut m {
-                    Edit {
-                        uri,
-                        name,
-                        desc,
-                        folder,
-                    } => {
-                        let create = uri.is_empty();
-                        heading(
-                            ui,
-                            match (create, *folder) {
-                                (true, true) => tr("Create folder"),
-                                (true, false) => tr("Create playlist"),
-                                (false, true) => tr("Rename folder"),
-                                _ => tr("Edit playlist"),
-                            },
-                        );
-                        let r = ui.add(TextEdit::new(name).width(a.width()).hint(tr("Name")));
-                        if self.v.menu_focus {
-                            ui.ctx.set_focus(Some(r.id));
-                            self.v.menu_focus = false;
-                        }
-                        if !*folder && !create {
-                            ui.add(
-                                TextEdit::new(desc)
-                                    .width(a.width())
-                                    .rows(3)
-                                    .hint(tr("Description")),
-                            );
-                        }
-                        let valid = !name.trim().is_empty();
-                        if buttons(ui, a, if create { tr("Create") } else { tr("Save") }, &mut close)
-                            && valid
-                        {
-                            selected = Some(Do::Change(if create {
-                                Change::Create(name.trim().into(), *folder)
-                            } else {
-                                Change::Edit(
-                                    uri.clone(),
-                                    name.trim().into(),
-                                    desc.trim().into(),
-                                )
-                            }))
-                        }
+                    Edit { uri, name, desc, folder } => {
+                        selected = self.edit_dialog(ui, a, uri, name, desc, *folder, &mut close);
                     }
-                    Message { run, title, from, body, sections, buttons, progress } => {
-                        heading(ui, title);
-                        let mut top = a.top() + 42.;
-                        if let Some(p) = *progress {
-                            let p = p.clamp(0., 1.);
-                            let bar = rect(a.left(), top + 4., a.width(), 8.);
-                            ui.painter().fill(bar, Corner::Capsule, Color::white(0.10));
-                            if p > 0.001 {
-                                ui.painter().fill(rect(bar.left(), bar.top(), (bar.width() * p).max(8.), bar.height()), Corner::Capsule, accent_color());
-                            }
-                            top += 22.;
-                        }
-                        let shown = rect(a.left(), top, a.width(), (a.height() - (top - a.top()) - 52.).max(40.));
-                        ui.in_rect("message", shown, |ui| {
-                            ScrollArea::new().show(ui, |ui| {
-                                for line in body.lines() {
-                                    if line.trim().is_empty() { ui.space(6.) } else { para(ui, line) }
-                                }
-                                for sec in sections.iter() {
-                                    if !sec.heading.is_empty() {
-                                        ui.space(8.);
-                                        let r = row(ui, 24.);
-                                        text(ui, r, &sec.heading, 14.5, Weight::Bold, WHITE);
-                                    }
-                                    if !sec.text.is_empty() {
-                                        for line in sec.text.lines() {
-                                            if line.trim().is_empty() { ui.space(4.) } else { para(ui, line) }
-                                        }
-                                    }
-                                    for item in &sec.items {
-                                        let r = row(ui, 22.);
-                                        text(ui, sub(r, 8., 0., (r.width() - 8.).max(20.), 22.), item, 13., Weight::Regular, MUTED);
-                                    }
-                                }
-                            })
-                        });
-                        let close_w = button_width(ui, tr("Close"), 14., 32., 88.);
-                        let mut x = a.right();
-                        let by = a.bottom() - 39.;
-                        x -= close_w;
-                        if pill(ui, "close", rect(x, by, close_w, 39.), tr("Close"), None, buttons.is_empty()) {
-                            close = true
-                        }
-                        if let Some(run_id) = *run {
-                            for btn in buttons.iter().rev().take(4) {
-                                let w = button_width(ui, &btn.label, 13.5, 28., 84.).min(168.);
-                                x -= w + 8.;
-                                let old_enabled = std::mem::replace(&mut ui.enabled, !btn.disabled);
-                                let clicked = if btn.danger {
-                                    outline(ui, ("modal-btn", &btn.id), rect(x, by + 2., w, 35.), &btn.label)
-                                } else {
-                                    pill(ui, ("modal-btn", &btn.id), rect(x, by, w, 39.), &btn.label, None, btn.primary)
-                                };
-                                ui.enabled = old_enabled;
-                                if clicked {
-                                    self.extensions.press_modal(run_id, &btn.id);
-                                }
-                            }
-                        }
-                        let left_w = (x - a.left() - 10.).max(0.);
-                        if left_w > 30. {
-                            text(ui, rect(a.left(), by, left_w, 39.), from, 12.5, Weight::Medium, FAINT);
-                        }
-                    }
+                    Message { .. } => self.message_dialog(ui, a, &m, &mut close),
                     PlaylistAdd(item, track, status) => {
-                        let checking = *status == AddCheck::Checking;
-                        let title = match status {
-                            AddCheck::Checking => tr("Checking playlist…"),
-                            AddCheck::Duplicate => tr("Already in this playlist"),
-                            _ => tr("Couldn’t check every song"),
-                        };
-                        heading(ui, title);
-                        let body = tf("{song} · {playlist}", &[("song", &track.title), ("playlist", &item.name)]);
-                        para(ui, &ellipsize(&body, 96));
-                        if checking {
-                            let b = rect(a.right() - 114., a.bottom() - 39., 114., 39.);
-                            if pill(ui, "cancel-check", b, tr("Cancel"), None, false) { close = true; }
-                        } else if buttons(ui, a, tr("Add anyway"), &mut close) {
-                            selected = Some(Do::Change(Change::Add(item.uri.clone(), (**track).clone(), item.name.clone())));
-                        }
+                        selected = add_dialog(ui, a, item, track, *status, &mut close);
                     }
-                    Delete(..) | Clear => {
-                        let (label, body, ok) = match &m {
-                            Delete(u, n) => (
-                                tr("Remove from library?"),
-                                if u.contains(":folder:") {
-                                    tf(
-                                        "Delete “{name}” and all playlists inside this folder?",
-                                        &[("name", &n)],
-                                    )
-                                } else {
-                                    tf("Remove “{name}” from your library?", &[("name", &n)])
-                                },
-                                tr("Delete"),
-                            ),
-                            _ => (
-                                tr("Clear audio cache?"),
-                                tr("Downloaded audio will be fetched again as needed. Local files are kept.")
-                                    .into(),
-                                tr("Clear"),
-                            ),
-                        };
-                        heading(ui, label);
-                        para(ui, &ellipsize(&body, 120));
-                        if buttons(ui, a, ok, &mut close) {
-                            match &m {
-                                Delete(u, _) => {
-                                    selected = Some(Do::Change(Change::Delete(u.clone())))
-                                }
-                                _ => self.jobs.cache(true),
-                            }
-                            close = true
-                        }
-                    }
-                    ProfileEdit { username, name, original, avatar, saving, error } => {
-                        let head_row = row(ui, 34.);
-                        text(
-                            ui,
-                            sub(head_row, 0., 0., head_row.width() - 40., 34.),
-                            tr("Profile details"),
-                            20.,
-                            Weight::Bold,
-                            WHITE,
-                        );
-                        if icon(
-                            ui,
-                            "profile-edit-close",
-                            sub(head_row, head_row.width() - 34., 0., 34., 34.),
-                            Icon::Close,
-                            tr("Close"),
-                            false,
-                        ) {
-                            close = true;
-                        }
-                        ui.space(8.);
-                        let body = row(ui, 144.);
-                        self.cover(ui, sub(body, 0., 6., 120., 120.), avatar, true, Icon::User);
-                        let bx = 140.;
-                        let bw = (body.width() - bx).max(120.);
-                        let input_rect = sub(body, bx, 8., bw, 46.);
-                        let r = ui.in_rect(("profile-edit-name", username.as_str()), input_rect, |ui| {
-                            ui.add(TextEdit::new(name).width(bw).hint(tr("Name")))
-                        });
-                        if self.v.menu_focus {
-                            ui.ctx.set_focus(Some(r.id));
-                            self.v.menu_focus = false;
-                        }
-                        let valid = !name.trim().is_empty()
-                            && name.trim() != original.as_str()
-                            && !*saving
-                            && !close;
-                        let sw = 92.;
-                        let save_rect = sub(body, bx + bw - sw, 66., sw, 36.);
-                        let old = ui.enabled;
-                        ui.enabled = old && valid;
-                        let label = if *saving { tr("Saving…") } else { tr("Save") };
-                        let save = pill(ui, "profile-edit-save", save_rect, label, None, false);
-                        ui.enabled = old;
-                        if save && valid {
-                            *saving = true;
-                            *error = false;
-                            self.jobs
-                                .set_profile_name(username.clone(), name.trim().to_string());
-                            ui.ctx.request_repaint();
-                        }
-                        if *error {
-                            text(
-                                ui,
-                                sub(body, bx, 112., bw, 24.),
-                                tr("Couldn’t update profile. Try again."),
-                                12.5,
-                                Weight::Regular,
-                                PINK,
-                            );
-                        }
-                        ui.space(10.);
-                        para(
-                            ui,
-                            tr("By proceeding, you agree to give Spotify access to the image you choose to upload. Please make sure you have the right to upload the image."),
-                        );
-                    }
-                    _ => {
-                        if entries.is_empty() {
-                            para(ui, tr("No editable playlists. Create one in Your Library."));
-                        }
-                        ScrollArea::new().show(ui, |ui| {
-                            ui.spacing = 0.;
-                            for (n, entry) in entries.into_iter().enumerate() {
-                                if n > 0 && entry.divider {
-                                    let sp = row(ui, DIVIDER_H);
-                                    ui.painter().fill(
-                                        rect(sp.left() + 11., sp.center().y, sp.width() - 22., 1.),
-                                        0.,
-                                        Color::white(0.09),
-                                    );
-                                }
-                                let b = row(ui, ROW_H);
-                                if !ui.clip.intersects(&b) {
-                                    continue;
-                                }
-                                let (r, hv) = hit(ui, ("menu-item", n), b, &entry.label);
-                                let down = press(ui, &r);
-                                let item = b.shrink(down * 1.5);
-                                let danger = entry.danger;
-                                let icon_color = if danger || entry.icon == Icon::Heart {
-                                    PINK
-                                } else {
-                                    MUTED.lerp(WHITE, hv)
-                                };
-                                let text_color = if danger {
-                                    PINK
-                                } else {
-                                    WHITE.lerp(MUTED, 0.08 * (1. - hv))
-                                };
-                                let mut p = ui.painter();
-                                p.fill(item, 12., Color::white(0.105 * hv));
-                                p.stroke(item, 12., 1., Color::white(0.075 * hv));
-                                p.icon(
-                                    vec2(item.left() + 20., item.center().y),
-                                    18.,
-                                    entry.icon,
-                                    icon_color,
-                                );
-                                drop(p);
-                                let mut label_right = item.right() - 14.;
-                                if entry.submenu.is_some() {
-                                    ui.painter().icon(
-                                        vec2(item.right() - 17., item.center().y),
-                                        15.,
-                                        Icon::ChevronRight,
-                                        MUTED.lerp(WHITE, hv),
-                                    );
-                                    label_right -= 22.;
-                                }
-                                if let Some(hint) = &entry.hint {
-                                    let tw = ui.ctx.measure(hint, 12.5, Weight::Medium).x;
-                                    text(
-                                        ui,
-                                        rect(
-                                            label_right - tw - 4.,
-                                            item.top(),
-                                            tw + 4.,
-                                            ROW_H,
-                                        ),
-                                        hint,
-                                        12.5,
-                                        Weight::Medium,
-                                        FAINT.lerp(MUTED, hv),
-                                    );
-                                    label_right -= tw + 10.;
-                                }
-                                text(
-                                    ui,
-                                    rect(
-                                        item.left() + 42.,
-                                        item.top(),
-                                        (label_right - item.left() - 42.).max(20.),
-                                        ROW_H,
-                                    ),
-                                    &entry.label,
-                                    14.5,
-                                    Weight::Medium,
-                                    text_color,
-                                );
-                                if r.hovered {
-                                    if let Some(kind) = entry.submenu.clone() {
-                                        open_sub = Some((kind, b));
-                                    } else if entry.action.is_some() {
-                                        plain_hover = true;
-                                    }
-                                }
-                                if r.clicked() {
-                                    if let Some(action) = entry.action {
-                                        selected = Some(action);
-                                    } else if let Some(kind) = entry.submenu.clone() {
-                                        open_sub = Some((kind, b));
-                                    }
-                                }
-                            }
-                        });
-                    }
+                    Delete(..) | Clear => selected = self.confirm_dialog(ui, a, &m, &mut close),
+                    ProfileEdit { .. } => self.profile_dialog(ui, &mut m, &mut close),
+                    _ => rows = menu_rows(ui, entries),
                 }
             });
-        if let Some((kind, anchor)) = open_sub {
+        selected = selected.or(rows.chosen);
+        if let Some((kind, anchor)) = rows.open {
             if !submenu
                 .as_ref()
                 .is_some_and(|sub| Self::same_submenu(sub, &kind))
             {
-                let (sub, size) = match kind {
-                    SubKind::Sleep => (Submenu::Sleep, Vec2::ZERO),
-                    SubKind::Snooze => (Submenu::Snooze, Vec2::ZERO),
-                    SubKind::Artists(a) => (Submenu::Artists(a), Vec2::ZERO),
-                    SubKind::Pick(t) => (Submenu::Pick(PickState::new(*t)), Vec2::ZERO),
+                let sub = match kind {
+                    SubKind::Sleep => Submenu::Sleep,
+                    SubKind::Snooze => Submenu::Snooze,
+                    SubKind::Artists(a) => Submenu::Artists(a),
+                    SubKind::Pick(t) => Submenu::Pick(PickState::new(*t)),
                 };
-                let size = if size.x > 0. {
-                    size
-                } else {
-                    self.submenu_size(ctx, &sub)
-                };
+                let size = self.submenu_size(ctx, &sub);
                 self.v.submenu_pos = Self::submenu_pos(ctx, anchor, size);
                 self.v.submenu_time = ctx.time;
                 submenu = Some(sub);
                 ctx.request_repaint();
             }
-        } else if plain_hover {
+        } else if rows.on_plain {
             submenu = None;
         }
         if let Some(mut sub) = submenu {
-            let size = self.submenu_size(ctx, &sub);
-            let screen = ctx.screen.shrink(8.);
-            let pos = vec2(
-                self.v
-                    .submenu_pos
-                    .x
-                    .min(screen.right() - size.x)
-                    .max(screen.left()),
-                self.v
-                    .submenu_pos
-                    .y
-                    .min(screen.bottom() - size.y)
-                    .max(screen.top()),
-            );
-            self.v.submenu_pos = pos;
-            let rect = Rect::from_min_size(pos, size);
+            let rect = self.submenu_area(ctx, &sub);
+            self.v.submenu_pos = rect.min;
             let sub_presence = if closing {
                 presence
             } else if ctx.theme.reduce_motion {
@@ -1643,485 +628,32 @@ impl Desk {
                             freeze_menu(ui);
                         }
                         ui.opacity *= sub_presence;
-                        let action = self.draw_submenu(ui, &mut sub);
-                        match action {
+                        match self.draw_submenu(ui, &mut sub) {
                             Some(SubAction::Do(d)) => selected = Some(d),
                             Some(SubAction::Pick(p)) => pick_action = Some(p),
                             None => {}
                         }
                     });
             }
-            let consumed = selected.is_some() || pick_action.is_some();
-            let keep_pick = pick_action
-                .as_ref()
-                .is_some_and(|a| matches!(a, PickAction::Back | PickAction::OpenFolder(_)));
-            if !closing && selected.is_none() && !close && (!consumed || keep_pick) {
+            let stays = matches!(pick_action, None | Some(PickAction::Back | PickAction::OpenFolder(_)));
+            if !closing && selected.is_none() && !close && stays {
                 self.v.submenu = Some(sub);
             }
         }
         if closing {
             self.v.menu = Some(m);
         } else if let Some(action) = pick_action {
-            match action {
-                PickAction::Back => {
-                    if let Some(Submenu::Pick(pick)) = self.v.submenu.as_mut() {
-                        pick.folder = None;
-                        pick.items = None;
-                        pick.loading = false;
-                        pick.error = None;
-                        pick.query.clear();
-                        pick.focus = true;
-                    }
-                    self.v.menu = Some(m);
-                }
-                PickAction::OpenFolder(folder) => {
-                    let request = if let Some(Submenu::Pick(pick)) = self.v.submenu.as_mut() {
-                        pick.request += 1;
-                        pick.request
-                    } else {
-                        1
-                    };
-                    self.open_pick_folder(folder, request);
-                    self.v.menu = Some(m);
-                }
-                PickAction::Add(item, track) => {
-                    self.v.submenu = None;
-                    ctx.set_focus(None);
-                    if item.kind == LibraryKind::LikedSongs {
-                        if !self.saved(&track.uri) {
-                            self.like(ctx, &track);
-                        } else {
-                            ctx.toast(Some(Icon::Info), tr("Already in Liked Songs"));
-                        }
-                    } else {
-                        let route = Route::item(&item.uri);
-                        self.ensure(&route);
-                        self.popup(ctx, PlaylistAdd(item, Box::new(track), AddCheck::Checking));
-                        self.poll_playlist_add(ctx);
-                    }
-                }
-                PickAction::Create(track) => {
-                    self.v.create_add_track = Some(track);
-                    self.v.submenu = None;
-                    self.popup(
-                        ctx,
-                        Edit {
-                            uri: String::new(),
-                            name: String::new(),
-                            desc: String::new(),
-                            folder: false,
-                        },
-                    );
-                }
-            }
+            self.pick(ctx, m, action);
         } else if let Some(d) = selected {
             self.v.submenu = None;
             ctx.set_focus(None);
-            match d {
-                Do::Change(Change::Like(t, _)) => self.like(ctx, &t),
-                Do::Change(c) => self.change(ctx, c),
-                Do::Open(r) => self.go(r),
-                Do::Copy(u) => copy(ctx, &u),
-                Do::CopyText { text, toast } => {
-                    ctx.copy_text(text);
-                    ctx.toast(Some(Icon::Check), tr(toast));
-                }
-                Do::Share(u) => copy(ctx, &u),
-                Do::OpenUrl(u) => ctx
-                    .host_commands
-                    .push(rust_glass::context::HostCommand::OpenUrl(u)),
-                Do::Play(r) => self.play_route(ctx, r),
-                Do::Pin(u, on) => self.change(ctx, Change::Pin(u, on)),
-                Do::Next(menu) => self.popup(ctx, menu),
-                Do::Edit(u) => {
-                    if let Some(Page::List(p)) = self.pages.get(&Route::item(&u)).map(AsRef::as_ref)
-                    {
-                        self.popup(
-                            ctx,
-                            Edit {
-                                uri: u,
-                                name: p.title.clone(),
-                                desc: p.description.clone(),
-                                folder: false,
-                            },
-                        )
-                    } else {
-                        self.go(Route::item(&u));
-                        self.v.edit_when_ready = Some(u)
-                    }
-                }
-                Do::PlayOnce => {
-                    if let Song(t, _) = m {
-                        if self.track_blocked(&t) {
-                            ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
-                        } else {
-                            self.play_once(ctx, &t);
-                        }
-                    }
-                }
-                Do::ShuffleMode(mode) => {
-                    self.select_shuffle_mode(mode);
-                    if self.remote_target().is_some() {
-                        ctx.toast(Some(Icon::Info), tr("Shuffle style applies on this computer."));
-                    } else if !self.audio.shuffle {
-                        ctx.toast(Some(Icon::Shuffle), tr("Style saved. Click Shuffle to turn it on."));
-                    }
-                }
-                Do::Snooze(days) => {
-                    if let Song(t, _) = m { self.snooze_song(ctx, &t, days); }
-                }
-                Do::FavoriteArtist(uri, name) => self.toggle_favorite_artist(ctx, uri, name),
-                Do::PlayTrack => {
-                    if let Song(t, _) = m {
-                        if self.track_blocked(&t) {
-                            ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
-                        } else {
-                            self.single(&t)
-                        }
-                    }
-                }
-                Do::Queue(next) => {
-                    if let Song(t, _) = m {
-                        if self.track_blocked(&t) {
-                            ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
-                        } else if next {
-                            self.queue_track_active(&t, true);
-                            ctx.toast(Some(Icon::Queue), tr("Playing next"));
-                        } else {
-                            self.queue_track_active(&t, false);
-                            ctx.toast(Some(Icon::Queue), tr("Added to queue"));
-                        }
-                    }
-                }
-                Do::Sleep(choice) => match choice {
-                    SleepChoice::Minutes(minutes) => self.set_sleep_minutes(ctx, minutes),
-                    SleepChoice::EndOfTrack => self.set_sleep_end_of_track(ctx),
-                    SleepChoice::Cancel => self.clear_sleep(Some(ctx)),
-                },
-                Do::Radio {
-                    label,
-                    context,
-                    seed,
-                } => {
-                    let seed = if !seed.is_empty() {
-                        seed
-                    } else {
-                        self.audio
-                            .now_playing
-                            .as_ref()
-                            .filter(|t| {
-                                t.uri == context || t.artists.iter().any(|a| a.uri == context)
-                            })
-                            .map(|t| t.uri.clone())
-                            .unwrap_or_default()
-                    };
-                    self.v.radio_seq = self.v.radio_seq.wrapping_add(1);
-                    let request = self.v.radio_seq;
-                    self.jobs.radio(label, context, seed, request);
-                    ctx.toast(Some(Icon::Music), tr("Starting radio…"));
-                }
-                Do::BlockArtist { uri, name, blocked } => {
-                    if blocked {
-                        if !self.extra.blocked_artists.contains(&uri) {
-                            self.extra.blocked_artists.push(uri);
-                        }
-                        ctx.toast(
-                            Some(Icon::Info),
-                            &tf("{name} won't be played", &[("name", &name)]),
-                        );
-                    } else {
-                        self.extra.blocked_artists.retain(|u| u != &uri);
-                        ctx.toast(
-                            Some(Icon::Info),
-                            &tf("{name} can be played again", &[("name", &name)]),
-                        );
-                    }
-                    self.player
-                        .set_blocked_artists(self.extra.blocked_artists.clone());
-                    if blocked
-                        && self
-                            .audio
-                            .now_playing
-                            .as_ref()
-                            .is_some_and(|t| self.track_blocked(t))
-                    {
-                        let has_next = self
-                            .audio
-                            .upcoming
-                            .iter()
-                            .any(|u| !self.track_blocked(&u.track));
-                        if has_next {
-                            self.skip(1);
-                        } else if self.audio.is_playing() {
-                            self.player.send(PlayerCommand::SetPaused(true));
-                        }
-                    }
-                    self.save();
-                }
-                Do::Credits(track) => self.open_credits(ctx, *track),
-                Do::Cover(u) => self.choose_playlist_cover(ctx, &u),
-                Do::CoverReset(u) => self.set_playlist_cover(ctx, &u, None),
-                Do::Download(u) => self.start_download(ctx, &u),
-                Do::DownloadCancel(u) => self.cancel_download(ctx, &u),
-                Do::DownloadRemove(u) => self.remove_download(ctx, &u),
-                Do::Export {
-                    tracks,
-                    source,
-                    pick,
-                } => {
-                    if pick {
-                        self.pick_download_folder(
-                            ctx,
-                            Some(offline::ExportPick { tracks, source }),
-                        );
-                    } else {
-                        self.start_export(ctx, tracks, source, None);
-                    }
-                }
-                Do::ExportCancel => self.cancel_export(ctx),
-                Do::Extension(run, id) => self.extensions.press_menu(run, id),
-                Do::EditProfile(u) => self.open_profile_edit(ctx, &u),
-                Do::CopyProfile(u) => {
-                    ctx.copy_text(profile_link(&u));
-                    ctx.toast(Some(Icon::Copy), tr("Link copied"))
-                }
-                Do::SelectTracks(uri) => {
-                    self.v.selecting = true;
-                    self.v.selection_uri = canonical_uri(&uri);
-                    self.v.selected_tracks.clear();
-                    self.v.selection_anchor = None;
-                    ctx.request_repaint();
-                }
-            }
+            let song = if let Song(t, _) = m { Some(t) } else { None };
+            self.perform(ctx, d, song.as_deref());
         } else if close {
             self.v.submenu = None;
             self.dismiss_menu(ctx, m, false);
         } else {
             self.v.menu = Some(m);
-        }
-    }
-
-    fn draw_submenu(&self, ui: &mut Ui, menu_sub: &mut Submenu) -> Option<SubAction> {
-        ui.spacing = 0.;
-        match menu_sub {
-            Submenu::Snooze => {
-                for (label, days) in [(tr("1 day"), 1), (tr("7 days"), 7), (tr("30 days"), 30)] {
-                    if submenu_row(ui, label, None, false).clicked {
-                        return Some(SubAction::Do(Do::Snooze(days)));
-                    }
-                }
-                None
-            }
-            Submenu::Sleep => {
-                for (label, choice) in [
-                    (tr("5 minutes"), SleepChoice::Minutes(5)),
-                    (tr("10 minutes"), SleepChoice::Minutes(10)),
-                    (tr("15 minutes"), SleepChoice::Minutes(15)),
-                    (tr("30 minutes"), SleepChoice::Minutes(30)),
-                    (tr("45 minutes"), SleepChoice::Minutes(45)),
-                    (tr("1 hour"), SleepChoice::Minutes(60)),
-                    (tr("End of track"), SleepChoice::EndOfTrack),
-                ] {
-                    let item = submenu_row(ui, label, None, false);
-                    if item.clicked {
-                        return Some(SubAction::Do(Do::Sleep(choice)));
-                    }
-                }
-                if self.v.sleep.is_some() && submenu_divider(ui, tr("Turn off timer"), false) {
-                    return Some(SubAction::Do(Do::Sleep(SleepChoice::Cancel)));
-                }
-                None
-            }
-            Submenu::Artists(artists) => {
-                if artists.is_empty() {
-                    submenu_label_row(ui, tr("No artists listed"));
-                    return None;
-                }
-                for ar in artists.iter() {
-                    let item = submenu_row(ui, &ar.name, Some(Icon::User), false);
-                    if item.clicked {
-                        return Some(SubAction::Do(Do::Open(Route::item(&ar.uri))));
-                    }
-                }
-                None
-            }
-            Submenu::Pick(pick) => {
-                let sr = row(ui, 42.);
-                let hint = if pick.folder.is_some() {
-                    tr("Search this folder")
-                } else {
-                    tr("Search playlists")
-                };
-                let r = ui.in_rect("pick-search", sr, |ui| {
-                    ui.add(
-                        TextEdit::new(&mut pick.query)
-                            .search()
-                            .hint(hint)
-                            .width(sr.width()),
-                    )
-                });
-                if pick.focus {
-                    ui.ctx.set_focus(Some(r.id));
-                    pick.focus = false;
-                }
-                if let Some(folder) = pick.folder.clone() {
-                    let b = row(ui, 34.);
-                    let (r, h) = hit(ui, "pick-back", b, tr("Back"));
-                    ui.painter().fill(b, 11., Color::white(0.06 * h));
-                    ui.painter().icon(
-                        vec2(b.left() + 14., b.center().y),
-                        16.,
-                        Icon::ChevronLeft,
-                        MUTED.lerp(WHITE, h),
-                    );
-                    text(
-                        ui,
-                        sub(b, 32., 0., b.width() - 40., 34.),
-                        &tf("Back to playlists  ·  {name}", &[("name", &folder.name)]),
-                        13.5,
-                        Weight::Medium,
-                        MUTED.lerp(WHITE, h),
-                    );
-                    if r.clicked() {
-                        return Some(SubAction::Pick(PickAction::Back));
-                    }
-                }
-                let track = pick.track.clone();
-                let create = submenu_row(ui, tr("Create playlist"), Some(Icon::Plus), false);
-                if create.clicked {
-                    return Some(SubAction::Pick(PickAction::Create(track)));
-                }
-                let line = row(ui, 10.);
-                ui.painter().fill(
-                    rect(line.left() + 8., line.center().y, line.width() - 16., 1.),
-                    0.,
-                    Color::white(0.10),
-                );
-                let list_h = ui.available_height().max(60.);
-                if let Some(err) = pick.error {
-                    let mut retry = false;
-                    ScrollArea::new()
-                        .id("pick-list")
-                        .height(list_h)
-                        .show(ui, |ui| {
-                            let a = row(ui, 68.);
-                            center(ui, a, tr(err), 13.5, Weight::Regular, MUTED);
-                            let b = row(ui, 34.);
-                            let w = 132.;
-                            if pill(
-                                ui,
-                                "pick-retry",
-                                rect(b.center().x - w * 0.5, b.top(), w, 34.),
-                                tr("Try again"),
-                                Some(Icon::Repeat),
-                                false,
-                            ) {
-                                retry = true;
-                            }
-                        });
-                    if retry {
-                        if let Some(folder) = pick.folder.clone() {
-                            return Some(SubAction::Pick(PickAction::OpenFolder(folder)));
-                        }
-                    }
-                    return None;
-                }
-                if pick.loading {
-                    ScrollArea::new()
-                        .id("pick-list")
-                        .height(list_h)
-                        .show(ui, |ui| {
-                            let a = row(ui, 76.);
-                            spinner(ui, a.center(), 1.);
-                        });
-                    return None;
-                }
-                let items = self.pick_items(pick);
-                if items.is_empty() {
-                    ScrollArea::new()
-                        .id("pick-list")
-                        .height(list_h)
-                        .show(ui, |ui| {
-                            let a = row(ui, 54.);
-                            center(
-                                ui,
-                                a,
-                                if pick.query.trim().is_empty() {
-                                    tr("No playlists yet")
-                                } else {
-                                    tr("No matching playlists")
-                                },
-                                13.5,
-                                Weight::Regular,
-                                MUTED,
-                            );
-                        });
-                    return None;
-                }
-                let mut action = None;
-                ScrollArea::new()
-                    .id("pick-list")
-                    .height(list_h)
-                    .fade(6., 14.)
-                    .show(ui, |ui| {
-                        ui.spacing = 0.;
-                        for (n, item) in items.iter().enumerate() {
-                            if action.is_some() {
-                                break;
-                            }
-                            let b = row(ui, ROW_H);
-                            if !ui.clip.intersects(&b) {
-                                continue;
-                            }
-                            let (r, h) = hit(
-                                ui,
-                                ("pick-item", n, &item.uri),
-                                b,
-                                item_title(&item.uri, &item.name),
-                            );
-                            ui.painter().fill(b, 11., Color::white(0.085 * h));
-                            let is_folder = item.kind == LibraryKind::Folder;
-                            let is_liked = item.kind == LibraryKind::LikedSongs;
-                            let icon = if is_folder {
-                                Icon::Folder
-                            } else if is_liked {
-                                Icon::Heart
-                            } else if pick.folder.is_none() && self.recent_playlists().iter().any(|p| p.uri == item.uri) {
-                                Icon::Clock
-                            } else {
-                                Icon::Music
-                            };
-                            let ic = if is_liked { PINK } else { MUTED.lerp(WHITE, h) };
-                            ui.painter()
-                                .icon(vec2(b.left() + 19., b.center().y), 17., icon, ic);
-                            let c = MUTED.lerp(WHITE, h);
-                            text(
-                                ui,
-                                sub(b, 40., 0., b.width() - 72., ROW_H),
-                                item_title(&item.uri, &item.name),
-                                14.5,
-                                Weight::Medium,
-                                c,
-                            );
-                            if is_folder {
-                                ui.painter().icon(
-                                    vec2(b.right() - 18., b.center().y),
-                                    15.,
-                                    Icon::ChevronRight,
-                                    MUTED,
-                                );
-                            }
-                            if r.clicked() {
-                                if is_folder {
-                                    action = Some(PickAction::OpenFolder(item.clone()));
-                                } else {
-                                    action = Some(PickAction::Add(item.clone(), track.clone()));
-                                }
-                            }
-                        }
-                    });
-                action.map(SubAction::Pick)
-            }
         }
     }
 }
@@ -2134,53 +666,6 @@ enum SubAction {
 struct SubRow {
     clicked: bool,
 }
-fn submenu_row(ui: &mut Ui, label: &str, icon: Option<Icon>, danger: bool) -> SubRow {
-    let b = row(ui, ROW_H);
-    if !ui.clip.intersects(&b) {
-        return SubRow { clicked: false };
-    }
-    let (r, h) = hit(ui, ("submenu-row", label), b, label);
-    let down = press(ui, &r);
-    let item = b.shrink(down * 1.5);
-    let color = if danger { PINK } else { MUTED.lerp(WHITE, h) };
-    let mut p = ui.painter();
-    p.fill(item, 12., Color::white(0.105 * h));
-    p.stroke(item, 12., 1., Color::white(0.075 * h));
-    if let Some(icon) = icon {
-        p.icon(vec2(item.left() + 20., item.center().y), 18., icon, color);
-    }
-    drop(p);
-    text(
-        ui,
-        sub(
-            item,
-            if icon.is_some() { 42. } else { 14. },
-            0.,
-            item.width() - if icon.is_some() { 48. } else { 20. },
-            ROW_H,
-        ),
-        label,
-        14.5,
-        Weight::Medium,
-        if danger { PINK } else { WHITE },
-    );
-    SubRow {
-        clicked: r.clicked(),
-    }
-}
-fn submenu_label_row(ui: &mut Ui, label: &str) {
-    let a = row(ui, 54.);
-    center(ui, a, label, 13.5, Weight::Regular, MUTED);
-}
-fn submenu_divider(ui: &mut Ui, label: &str, danger: bool) -> bool {
-    let sp = row(ui, DIVIDER_H);
-    ui.painter().fill(
-        rect(sp.left() + 10., sp.center().y, sp.width() - 20., 1.),
-        0.,
-        Color::white(0.09),
-    );
-    submenu_row(ui, label, None, danger).clicked
-}
 
 fn freeze_menu(ui: &mut Ui) {
     ui.enabled = false;
@@ -2188,103 +673,115 @@ fn freeze_menu(ui: &mut Ui) {
     ui.opacity /= 0.4;
 }
 
-fn sign_out_dialog(
-    ctx: &mut Context,
-    opened: f64,
-    t: f32,
-    presence: f32,
-    closing: bool,
-    escape: bool,
-) -> Option<bool> {
-    let screen = ctx.screen;
-    let area = Rect::from_center_size(screen.center(), vec2(506., 200.));
-    let layer = ctx.layer(Id::new("sign-out-scrim"), Order::Modal);
-    ctx.interact(
-        Id::new("sign-out-block"),
-        screen,
-        screen,
-        layer,
-        Sense::Click,
-    );
-    let dismiss = escape || ctx.pressed_outside(area);
-    if !ctx.theme.reduce_motion && ctx.quality != Quality::Low && t > 0.01 {
-        ctx.painter(layer, screen).blur(screen, 0., 8. * t);
-    }
-    ctx.painter(layer, screen)
-        .fill(screen, 0., Color::black(0.42 * t));
-    let offset = 1. - presence;
-    let panel = area.scale_from_center(1. - 0.08 * offset, 1. - 0.12 * offset);
-    Panel::new("sign-out", panel)
-        .order(Order::Popup)
-        .presence(presence)
-        .corner(36.)
-        .padding(28.)
-        .show(ctx, |ui| {
-            if closing || dismiss {
-                freeze_menu(ui);
-            }
-            let a = ui.available();
-            center(
-                ui,
-                sub(a, 0., 0., a.width(), 38.),
-                tr("Sign out of Stopify?"),
-                30.,
-                Weight::Bold,
-                WHITE,
-            );
-            center(
-                ui,
-                sub(a, 0., 39., a.width(), 24.),
-                tr("Playback will stop and you’ll be signed out on this device."),
-                14.,
-                Weight::Medium,
-                MUTED,
-            );
-            let w = (a.width() - 12.) * 0.5;
-            let cancel = rect(a.left(), a.bottom() - 54., w, 54.);
-            let confirm = cancel.translate(vec2(w + 12., 0.));
-            if ui.enabled && ui.ctx.time > opened && !ui.ctx.shows_focus(ui.make_id("sign-out")) {
-                ui.ctx.set_focus(Some(ui.make_id("update-secondary")));
-            }
-            let cancelled = updater::update_secondary(ui, cancel, tr("Cancel"));
-            let (r, hover) = hit(ui, "sign-out", confirm, tr("Sign out"));
-            let body = confirm.shrink(press(ui, &r) * 1.5);
-            let red = Color::hex(0xff485c);
-            {
-                let mut p = ui.painter();
-                p.shadow(body, Corner::Capsule, 15., red.fade(0.2 + 0.12 * hover));
-                p.gradient(
-                    body,
-                    Corner::Capsule,
-                    Color::hex(0xf74458).lerp(Color::hex(0xff5869), hover),
-                    Color::hex(0xcc1d3d).lerp(Color::hex(0xe82948), hover),
-                    vec2(0.12, 1.),
-                );
-                p.stroke(body, Corner::Capsule, 1., Color::white(0.22));
-            }
-            center(ui, body, tr("Sign out"), 17., Weight::Bold, Color::WHITE);
-            if dismiss || cancelled {
-                Some(false)
-            } else if r.clicked() {
-                Some(true)
-            } else {
-                None
-            }
-        })
+/// What the pointer did in the entries of a menu.
+#[derive(Default)]
+struct Rows {
+    chosen: Option<Do>,
+    /// The entry whose submenu opens.
+    open: Option<(SubKind, Rect)>,
+    /// The pointer is on an entry without a submenu.
+    on_plain: bool,
 }
 
-fn buttons(ui: &mut Ui, a: Rect, ok: &str, close: &mut bool) -> bool {
-    let w = button_width(ui, ok, 14., 32., 114.);
-    let b = rect(a.right() - w, a.bottom() - 39., w, 39.);
-    if pill(
-        ui,
-        "cancel",
-        b.translate(vec2(-w - 12., 0.)),
-        tr("Cancel"),
-        None,
-        false,
-    ) {
-        *close = true
+fn menu_rows(ui: &mut Ui, entries: Vec<Entry>) -> Rows {
+    let mut rows = Rows::default();
+    if entries.is_empty() {
+        para(ui, tr("No editable playlists. Create one in Your Library."));
     }
-    pill(ui, "confirm", b, ok, None, true)
+    ScrollArea::new().show(ui, |ui| {
+        ui.spacing = 0.;
+        for (n, entry) in entries.into_iter().enumerate() {
+            if n > 0 && entry.divider {
+                let sp = row(ui, DIVIDER_H);
+                ui.painter().fill(
+                    rect(sp.left() + 11., sp.center().y, sp.width() - 22., 1.),
+                    0.,
+                    Color::white(0.09),
+                );
+            }
+            let b = row(ui, ROW_H);
+            if !ui.clip.intersects(&b) {
+                continue;
+            }
+            let (r, hv) = hit(ui, ("menu-item", n), b, &entry.label);
+            let down = press(ui, &r);
+            let item = b.shrink(down * 1.5);
+            let danger = entry.danger;
+            let icon_color = if danger || entry.icon == Icon::Heart {
+                PINK
+            } else {
+                MUTED.lerp(WHITE, hv)
+            };
+            let text_color = if danger {
+                PINK
+            } else {
+                WHITE.lerp(MUTED, 0.08 * (1. - hv))
+            };
+            let mut p = ui.painter();
+            p.fill(item, 12., Color::white(0.105 * hv));
+            p.stroke(item, 12., 1., Color::white(0.075 * hv));
+            p.icon(
+                vec2(item.left() + 20., item.center().y),
+                18.,
+                entry.icon,
+                icon_color,
+            );
+            drop(p);
+            let mut label_right = item.right() - 14.;
+            if entry.submenu.is_some() {
+                ui.painter().icon(
+                    vec2(item.right() - 17., item.center().y),
+                    15.,
+                    Icon::ChevronRight,
+                    MUTED.lerp(WHITE, hv),
+                );
+                label_right -= 22.;
+            }
+            if let Some(hint) = &entry.hint {
+                let tw = ui.ctx.measure(hint, 12.5, Weight::Medium).x;
+                text(
+                    ui,
+                    rect(
+                        label_right - tw - 4.,
+                        item.top(),
+                        tw + 4.,
+                        ROW_H,
+                    ),
+                    hint,
+                    12.5,
+                    Weight::Medium,
+                    FAINT.lerp(MUTED, hv),
+                );
+                label_right -= tw + 10.;
+            }
+            text(
+                ui,
+                rect(
+                    item.left() + 42.,
+                    item.top(),
+                    (label_right - item.left() - 42.).max(20.),
+                    ROW_H,
+                ),
+                &entry.label,
+                14.5,
+                Weight::Medium,
+                text_color,
+            );
+            if r.hovered {
+                if let Some(kind) = entry.submenu.clone() {
+                    rows.open = Some((kind, b));
+                } else if entry.action.is_some() {
+                    rows.on_plain = true;
+                }
+            }
+            if r.clicked() {
+                if let Some(action) = entry.action {
+                    rows.chosen = Some(action);
+                } else if let Some(kind) = entry.submenu.clone() {
+                    rows.open = Some((kind, b));
+                }
+            }
+        }
+    });
+    rows
 }

@@ -10,6 +10,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
 include!(concat!(env!("OUT_DIR"), "/connect/mod.rs"));
 use protobuf::{Message, MessageField};
+use session::now_ms;
 use serde_json::{json, Value};
 use std::future::Future;
 use std::io::Read;
@@ -30,15 +31,6 @@ use wire::*;
 const BASE: &str = "https://spclient.wg.spotify.com/connect-state/v1";
 type Socket = WebSocketStream<reqwest::Upgraded>;
 type Result<T> = std::result::Result<T, &'static str>;
-
-fn timestamp() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-pub(crate) fn ab_clock_ms() -> u64 { timestamp() }
 
 // Only static labels and numbers. Transport errors may contain the access token.
 fn diagnostic(event: &'static str, detail: u64) {
@@ -448,7 +440,7 @@ fn cluster_view(c: &Cluster, local_id: &str) -> ClusterView {
         changed_timestamp_ms: c.changed_timestamp_ms,
         server_timestamp_ms: c.server_timestamp_ms,
         needs_state_updates: c.needs_state_updates,
-        received_ms: timestamp(),
+        received_ms: now_ms(),
     }
 }
 
@@ -767,7 +759,7 @@ fn initial(id: &str, volume: f32) -> PutStateRequest {
     PutStateRequest {
         member_type: MemberType::CONNECT_STATE.into(),
         put_state_reason: PutStateReason::NEW_CONNECTION.into(),
-        client_side_timestamp: timestamp(),
+        client_side_timestamp: now_ms(),
         message_id: 1,
         device: MessageField::some(Device {
             device_info: MessageField::some(device(id, volume)),
@@ -844,7 +836,7 @@ fn publish_cluster(
 
 fn optimistic_command(tx: &watch::Sender<ConnectState>, target: &str, cmd: &Value) {
     let endpoint = cmd["endpoint"].as_str().unwrap_or_default();
-    let now = timestamp();
+    let now = now_ms();
     tx.send_modify(|s| {
         let Some(cluster) = s.cluster.as_mut() else {
             return;

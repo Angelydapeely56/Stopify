@@ -1,4 +1,9 @@
 use super::*;
+pub use stopify_core::util::now_ms;
+
+mod covers;
+mod events;
+
 fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
@@ -47,12 +52,6 @@ fn merge_search_history(
     out
 }
 
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 /// `ms` since 1970 the way Spotify writes a time.
 pub fn iso(ms: u64) -> String {
     let (day, s) = (ms / 86_400_000 + 719_468, ms / 1000 % 86_400);
@@ -589,73 +588,42 @@ impl Desk {
             }
             return;
         }
-        let a = self.player.snapshot();
-        let p = &mut self.prefs;
-        if self.v.snapshot_ready {
-            p.volume = a.volume;
-            if a.context_uri != stopify_core::dj::URI {
-                p.shuffle = a.shuffle;
-                p.auto_advance = a.auto_advance;
-                p.repeat = format!("{:?}", a.repeat).to_lowercase();
-            }
-        }
-        if let Some(t) = a.now_playing.as_ref().filter(|t| t.narration.is_none()) {
-            if !self.jobs.user.is_empty() {
-                p.last_account = self.jobs.user.clone();
-            }
-            p.last_track_uri = t.uri.clone();
-            p.last_context_uri = if a.context_uri == stopify_core::dj::URI {
-                t.uri.clone()
-            } else {
-                a.context_uri.clone()
-            };
-            p.last_context_label = a.context_label.clone();
-            p.last_position_ms = if a.position_ms >= a.duration_ms {
-                0
-            } else {
-                a.position_ms
-            };
-        }
-        user_data::save_preferences(p);
+        self.remember_playback(&self.player.snapshot());
+        user_data::save_preferences(&self.prefs);
         self.write_interface(&extras_path());
     }
 
     /// Saves only the current playback position on a background thread so periodic ticks never
     /// stall the UI thread or rewrite `interface.json` unnecessarily.
     fn save_position_async(&mut self) {
-        if cfg!(test) {
+        if cfg!(test) || self.local.now_playing.as_ref().is_none_or(|t| t.narration.is_some()) {
             return;
         }
-        let a = &self.local;
-        let Some(t) = a.now_playing.as_ref().filter(|t| t.narration.is_none()) else {
-            return;
-        };
+        self.remember_playback(&self.local.clone());
+        let snapshot = self.prefs.clone();
+        tokio::task::spawn_blocking(move || user_data::save_preferences(&snapshot));
+    }
+
+    /// Puts what `a` plays, and how, into the preferences.
+    fn remember_playback(&mut self, a: &PlayerState) {
         let p = &mut self.prefs;
+        let dj = a.context_uri == stopify_core::dj::URI;
         if self.v.snapshot_ready {
             p.volume = a.volume;
-            if a.context_uri != stopify_core::dj::URI {
+            if !dj {
                 p.shuffle = a.shuffle;
                 p.auto_advance = a.auto_advance;
                 p.repeat = format!("{:?}", a.repeat).to_lowercase();
             }
         }
+        let Some(t) = a.now_playing.as_ref().filter(|t| t.narration.is_none()) else { return };
         if !self.jobs.user.is_empty() {
             p.last_account = self.jobs.user.clone();
         }
         p.last_track_uri = t.uri.clone();
-        p.last_context_uri = if a.context_uri == stopify_core::dj::URI {
-            t.uri.clone()
-        } else {
-            a.context_uri.clone()
-        };
+        p.last_context_uri = if dj { t.uri.clone() } else { a.context_uri.clone() };
         p.last_context_label = a.context_label.clone();
-        p.last_position_ms = if a.position_ms >= a.duration_ms {
-            0
-        } else {
-            a.position_ms
-        };
-        let snapshot = p.clone();
-        tokio::task::spawn_blocking(move || user_data::save_preferences(&snapshot));
+        p.last_position_ms = if a.position_ms >= a.duration_ms { 0 } else { a.position_ms };
     }
 
     fn write_interface(&self, path: &std::path::Path) {
@@ -1636,157 +1604,6 @@ impl Desk {
         self.v.restore = None;
         self.player.play_track(t.clone())
     }
-    pub fn choose_playlist_cover(&mut self, ctx: &mut Context, uri: &str) {
-        if let Some(path) = native::pick_image() {
-            self.set_playlist_cover(ctx, uri, Some(&path));
-        }
-    }
-
-    pub fn set_custom_background(&mut self, ctx: &mut Context, source: Option<&str>) {
-        let covers = user_data::data_dir().join("covers");
-        let remove_old = |old: String, covers: &std::path::Path| {
-            use std::path::Component;
-            let path = PathBuf::from(old);
-            if path.starts_with(covers)
-                && path.components().all(|c| !matches!(c, Component::ParentDir))
-            {
-                let _ = std::fs::remove_file(path);
-            }
-        };
-        if let Some(source) = source {
-            use std::io::Cursor;
-            use std::time::{SystemTime, UNIX_EPOCH};
-            let bytes = match std::fs::read(source) {
-                Ok(bytes) if !bytes.is_empty() && bytes.len() <= 16 * 1024 * 1024 => bytes,
-                _ => {
-                    ctx.toast(Some(Icon::Warning), tr("Couldn’t use this image"));
-                    return;
-                }
-            };
-            let valid = image::ImageReader::new(Cursor::new(&bytes))
-                .with_guessed_format()
-                .ok()
-                .is_some_and(|mut reader| {
-                    let mut limits = image::Limits::default();
-                    limits.max_image_width = Some(8192);
-                    limits.max_image_height = Some(8192);
-                    limits.max_alloc = Some(128 * 1024 * 1024);
-                    reader.limits(limits);
-                    reader.decode().is_ok()
-                });
-            if !valid {
-                ctx.toast(Some(Icon::Warning), tr("Couldn’t use this image"));
-                return;
-            }
-            if std::fs::create_dir_all(&covers).is_err() {
-                ctx.toast(Some(Icon::Warning), tr("Couldn’t use this image"));
-                return;
-            }
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let path = covers.join(format!("bg-{stamp}.img"));
-            if std::fs::write(&path, &bytes).is_err() {
-                ctx.toast(Some(Icon::Warning), tr("Couldn’t use this image"));
-                return;
-            }
-            if let Some(old) = self
-                .extra
-                .custom_background
-                .replace(path.to_string_lossy().into_owned())
-            {
-                remove_old(old, &covers);
-            }
-            ctx.toast(Some(Icon::Check), tr("Custom background updated"));
-        } else if let Some(old) = self.extra.custom_background.take() {
-            remove_old(old, &covers);
-            ctx.toast(Some(Icon::Check), tr("Custom background removed"));
-        }
-        self.save();
-        ctx.request_repaint();
-    }
-
-    pub fn set_playlist_cover(&mut self, ctx: &mut Context, uri: &str, source: Option<&str>) {
-        if !uri.starts_with("spotify:") {
-            return;
-        }
-        let covers = user_data::data_dir().join("covers");
-        let remove_old = |old: String, covers: &std::path::Path| {
-            use std::path::Component;
-            let path = PathBuf::from(old);
-            if path.starts_with(covers)
-                && path.components().all(|c| !matches!(c, Component::ParentDir))
-            {
-                let _ = std::fs::remove_file(path);
-            }
-        };
-        if let Some(source) = source {
-            use std::hash::{Hash, Hasher};
-            use std::io::Cursor;
-            use std::time::{SystemTime, UNIX_EPOCH};
-            let bytes = match std::fs::read(source) {
-                Ok(bytes) if !bytes.is_empty() && bytes.len() <= 8 * 1024 * 1024 => bytes,
-                _ => {
-                    ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
-                    return;
-                }
-            };
-            let valid = image::ImageReader::new(Cursor::new(&bytes))
-                .with_guessed_format()
-                .ok()
-                .is_some_and(|mut reader| {
-                    let mut limits = image::Limits::default();
-                    limits.max_image_width = Some(4096);
-                    limits.max_image_height = Some(4096);
-                    limits.max_alloc = Some(64 * 1024 * 1024);
-                    reader.limits(limits);
-                    reader.decode().is_ok()
-                });
-            if !valid {
-                ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
-                return;
-            }
-            if std::fs::create_dir_all(&covers).is_err() {
-                ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
-                return;
-            }
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            uri.hash(&mut hasher);
-            let path = covers.join(format!("{:016x}-{stamp}.img", hasher.finish()));
-            if std::fs::write(&path, &bytes).is_err() {
-                ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
-                return;
-            }
-            if let Some(old) = self.extra
-                .playlist_covers
-                .insert(uri.to_owned(), path.to_string_lossy().into_owned())
-            {
-                remove_old(old, &covers);
-            }
-        } else if let Some(old) = self.extra.playlist_covers.remove(uri) {
-            remove_old(old, &covers);
-        }
-        let had_library = self.pages.contains_key(&Route::library());
-        self.v.found = Default::default();
-        self.pages.clear();
-        self.loading.clear();
-        self.errors.clear();
-        if had_library {
-            self.reload(Route::library());
-        }
-        let current = self.route.clone();
-        if !matches!(current, Route::Settings | Route::Listening | Route::Extensions(_)) {
-            self.ensure(&current);
-        }
-        self.save();
-        ctx.request_repaint();
-    }
-
     pub fn play_route(&mut self, ctx: &mut Context, r: Route) {
         // A pressed play button picks from DJ; opening the card only opens the menu.
         if stopify_core::dj::is_uri(r.uri()) {
@@ -1901,22 +1718,6 @@ impl Desk {
             )
         }
     }
-    /// The page of `r` is about to be there. The first time it comes in with a motion.
-    fn arrives(&mut self, now: f64, r: &Route) {
-        if *r != self.route {
-            return;
-        }
-        if !self.pages.contains_key(r) {
-            self.v.loading_out_from = self.v.loading_since.map_or(0., |t| {
-                let v = ((now - t) / SPINNER_FADE).clamp(0., 1.) as f32;
-                1. - (1. - v).powi(3)
-            });
-            self.v.entered = now;
-            self.v.page_in_at = now;
-            self.v.loading_done = Some(now);
-        }
-        self.v.loading_since = None;
-    }
     pub fn tick(&mut self, ctx: &mut Context) {
         #[cfg(windows)]
         setup::handoff(ctx, &mut self.setup_child);
@@ -1943,14 +1744,11 @@ impl Desk {
             let receipt = self.connect.seek_ab(key, ms);
             self.v.remote_ab.requested(receipt, Instant::now(), ms);
         }
-        let display = if !self.v.connect_remote.is_empty() {
-            if let Some(cluster) = self.v.connect.cluster.as_ref() {
+        let display = match self.v.connect.cluster.as_ref() {
+            Some(cluster) if !self.v.connect_remote.is_empty() => {
                 Arc::new(self.build_remote_state(cluster, local.as_ref(), now_ms()))
-            } else {
-                local.clone()
             }
-        } else {
-            local.clone()
+            _ => local,
         };
         self.track_transition(ctx, &display);
         self.audio = display;
@@ -1971,398 +1769,13 @@ impl Desk {
                 ctx.request_repaint();
                 break;
             }
-            let Ok(evt) = self.rx.try_recv() else { break };
-            match evt {
-                Event::Outputs(list) => self.v.outputs = Some(list),
-                Event::Account(plan, market) => {
-                    self.v.plan = plan;
-                    self.v.market = market;
-                    if self.dj_access != Some(true) && !cfg!(test) {
-                        self.jobs.dj_access()
-                    }
-                }
-                Event::DjAccess(value) => {
-                    if let Some(allowed) = value {
-                        self.set_dj_access(allowed);
-                    }
-                }
-                Event::Saved(u, rev, value) => {
-                    if rev == self.v.revision {
-                        self.v.membership.insert(u, value);
-                    }
-                }
-                Event::SearchMore(r, group, offset, result) => {
-                    let key = (r, group);
-                    self.v.search_loading.remove(&key);
-                    match result {
-                        Ok(more) => {
-                            // Skip a reply for a page that was loaded again since.
-                            if let Some(page) = self.pages.get_mut(&key.0).filter(|p| {
-                                matches!(p.as_ref(), Page::Search(s)
-                                    if s.next.get(&group) == Some(&offset))
-                            }) {
-                                let page = Arc::make_mut(page);
-                                if let Page::Search(s) = page {
-                                    s.extend(group, more);
-                                    if group == SearchGroup::Playlists && !self.extra.playlist_covers.is_empty() {
-                                        apply_playlist_covers(page, &self.extra.playlist_covers);
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            self.v.search_errors.insert(key, e);
-                        }
-                    }
-                    ctx.request_repaint();
-                }
-                Event::Known(r, id, mut page) => {
-                    if self.loading.get(&r) != Some(&id) || self.pages.contains_key(&r) {
-                        continue;
-                    }
-                    if !self.extra.playlist_covers.is_empty() {
-                        apply_playlist_covers(&mut page, &self.extra.playlist_covers);
-                    }
-                    match &page {
-                        Page::Profile(user) => self.art.preload_avatar(ctx, &self.jobs, &user.avatar, self.extra.artwork),
-                        Page::List(l) if r.uri() == LIKED => self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect(),
-                        _ => (),
-                    }
-                    self.arrives(ctx.time, &r);
-                    self.v.stale.insert(r.clone());
-                    let library = matches!(r, Route::Library(_));
-                    let redirect = self.check_song_release_redirect(&r, &page);
-                    self.pages.insert(r, Arc::new(page));
-                    if library {
-                        self.v.found = Default::default();
-                        self.mark_played()
-                    }
-                    if let Some(track_route) = redirect {
-                        self.switch(track_route);
-                    }
-                    ctx.request_repaint();
-                }
-                Event::Page(r, id, result) => {
-                    if self.loading.get(&r) != Some(&id) {
-                        continue;
-                    }
-                    self.loading.remove(&r);
-                    let foreseen = self.v.foreseen.remove(&r);
-                    let stale = self.v.stale.remove(&r);
-                    match result {
-                        Ok(p) => {
-                            if r == self.route && self.pages.contains_key(&r) && matches!(r, Route::Home(_)) && !stale {
-                                self.v.loading_since = None;
-                                continue;
-                            }
-                            if matches!(
-                                p.as_ref(),
-                                Page::Artist(_)
-                                    | Page::Album(_)
-                                    | Page::Show(..)
-                                    | Page::Episode(_)
-                            ) {
-                                self.check_saved(r.uri())
-                            }
-                            if let Page::List(l) = p.as_ref() {
-                                if l.owner != "You" && l.uri != LIKED {
-                                    self.check_saved(&l.uri)
-                                }
-                            }
-                            if let Page::Profile(user) = p.as_ref() {
-                                self.art.preload_avatar(ctx, &self.jobs, &user.avatar, self.extra.artwork);
-                                if self.jobs.user != user.username && !user.username.is_empty() {
-                                    self.jobs.user = user.username.clone();
-                                    self.reload(Route::library())
-                                }
-                            }
-                            if r.uri() == LIKED {
-                                if let Page::List(l) = p.as_ref() {
-                                    self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect()
-                                }
-                            }
-                            if self.pages.len() > 12 {
-                                self.pages.retain(|k, _| {
-                                    *k == self.route
-                                        || *k == Route::Profile
-                                        || matches!(k, Route::Home(_) | Route::Library(_))
-                                        || k.uri() == LIKED
-                                        || (matches!(k, Route::Search(_))
-                                            && (self.v.past.contains(k)
-                                                || self.v.forward.contains(k)))
-                                        || Some(k) == self.v.restore.as_ref()
-                                        || Some(k) == self.v.pending_play.as_ref()
-                                });
-                            }
-                            if self.v.edit_when_ready.as_deref() == Some(r.uri()) && self.route == r
-                            {
-                                if let Page::List(l) = p.as_ref() {
-                                    if l.owner == "You" {
-                                        self.popup(
-                                            ctx,
-                                            menus::Menu::Edit {
-                                                uri: l.uri.clone(),
-                                                name: l.title.clone(),
-                                                desc: l.description.clone(),
-                                                folder: false,
-                                            },
-                                        );
-                                    }
-                                }
-                                self.v.edit_when_ready = None;
-                            }
-                            self.arrives(ctx.time, &r);
-                            let mut p = p;
-                            if !self.extra.playlist_covers.is_empty() {
-                                apply_playlist_covers(Arc::make_mut(&mut p), &self.extra.playlist_covers);
-                            }
-                            // A search shows folders too, so any of them can change it.
-                            let (library, any) = (r == Route::library(), matches!(r, Route::Library(_)));
-                            let redirect = self.check_song_release_redirect(&r, p.as_ref());
-                            self.pages.insert(r, p);
-                            if any {
-                                self.v.found = Default::default()
-                            }
-                            if library {
-                                self.mark_played()
-                            }
-                            if let Some(track_route) = redirect {
-                                self.switch(track_route);
-                            }
-                        }
-                        Err(e) => {
-                            if self.v.edit_when_ready.as_deref() == Some(r.uri()) {
-                                self.v.edit_when_ready = None;
-                            }
-                            if self.pages.contains_key(&r) && (r == self.route || !stale) {
-                                ctx.toast(
-                                    Some(Icon::Warning),
-                                    tr("Couldn’t refresh. Showing the previous result."),
-                                )
-                            }
-                            if r == self.route {
-                                let out = self.v.loading_since.map_or(0., |t| {
-                                    let v = ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
-                                    1. - (1. - v).powi(3)
-                                });
-                                self.v.loading_since = None;
-                                self.v.loading_done = Some(ctx.time);
-                                self.v.loading_out_from = out;
-                            }
-                            // A page nobody asked for yet gets another try when it is opened.
-                            let unasked = foreseen && r != self.route && self.v.pending_play.as_ref() != Some(&r);
-                            if !self.pages.contains_key(&r) && !unasked {
-                                self.errors.insert(r, e);
-                            }
-                        }
-                    }
-                }
-                Event::Art(u, img, cached) => self.art.insert_with(ctx, u, img, cached),
-                Event::Canvas(u, token, result) => {
-                    if self.movie.uri == u
-                        && self.movie.token == token
-                        && self.movie.meta_task.is_some()
-                    {
-                        self.movie.meta_task = None;
-                        match result {
-                            Ok(Some(info)) => self.movie.meta_loaded(info),
-                            Ok(None) => self.movie.meta_missing(),
-                            Err(()) => self.movie.meta_failed(ctx.time),
-                        }
-                    }
-                }
-                Event::Movie(u, token, frames) => {
-                    if self.movie.uri == u && self.movie.token == token && self.movie.task.is_some()
-                    {
-                        self.movie.task = None;
-                        if frames.is_empty() {
-                            self.movie.video_failed(ctx.time);
-                        } else {
-                            self.movie.video_loaded(ctx.time, frames);
-                        }
-                    }
-                }
-                Event::History(searches) => {
-                    if let Some(s) = searches {
-                        self.v.history_searches = s;
-                    }
-                    self.v.history_loading = false;
-                    self.v.history_at = ctx.time;
-                }
-                Event::Changed(result) => self.finish_change(ctx, result),
-                Event::Picked(Some(path)) => self.add_folder(path),
-                Event::Picked(None) => (),
-                Event::Scanned(ok) => {
-                    self.v.scanning = false;
-                    if std::mem::take(&mut self.v.rescan) {
-                        self.scan()
-                    } else if ok {
-                        self.reload(Route::Files);
-                        ctx.toast(Some(Icon::Check), tr("Local files updated"))
-                    } else {
-                        ctx.toast(
-                            Some(Icon::Warning),
-                            tr("Scan failed. Check your music folders."),
-                        )
-                    }
-                }
-                Event::Cache(b) => {
-                    self.v.cache_bytes = b;
-                    if b.is_none() {
-                        ctx.toast(Some(Icon::Warning), tr("Couldn’t access the audio cache"))
-                    }
-                }
-                Event::ArtistYear(uri, year) => {
-                    self.v.artist_years.insert(uri, year);
-                }
-                Event::Radio(label, context, request, result) => {
-                    if request != self.v.radio_seq {
-                        continue;
-                    }
-                    match result {
-                    Ok(tracks) => {
-                        let tracks: Vec<Track> = tracks
-                            .into_iter()
-                            .filter(|t| !self.track_blocked(t))
-                            .collect();
-                        if tracks.is_empty() {
-                            ctx.toast(
-                                Some(Icon::Warning),
-                                tr("No playable tracks for this radio."),
-                            );
-                        } else {
-                            self.start_collection(&label, &context, &tracks, None);
-                        }
-                    }
-                    Err(msg) => ctx.toast(Some(Icon::Warning), msg),
-                    }
-                }
-                Event::LibraryFolder(folder, request, result) => {
-                    if let Some(menus::Submenu::Pick(pick)) = self.v.submenu.as_mut() {
-                        if pick.request == request
-                            && pick.folder.as_ref().is_some_and(|f| f.uri == folder)
-                        {
-                            pick.loading = false;
-                            match result {
-                                Ok(items) => {
-                                    pick.error = None;
-                                    pick.items = Some(items);
-                                }
-                                Err(msg) => {
-                                    pick.error = Some(msg);
-                                    pick.items = None;
-                                    ctx.toast(Some(Icon::Warning), msg);
-                                }
-                            }
-                        }
-                    }
-                }
-                Event::Readings(uri, found) => {
-                    self.v.readings.insert(uri, Some(Arc::new(found)));
-                    ctx.request_repaint()
-                }
-                Event::Credits(uri, result) => {
-                    if self.v.side_credits.0 == uri {
-                        self.v.side_credits.1 = result.as_ref().ok().cloned();
-                        ctx.request_repaint()
-                    }
-                    if let Some(m) = self.v.credits.as_mut().filter(|m| m.track.uri == uri) {
-                        match result {
-                            Ok(data) => m.data = Some(data),
-                            Err(_) => m.error = true,
-                        }
-                        ctx.request_repaint();
-                    }
-                }
-                Event::ConnectTracks(requested, tracks) => {
-                    self.v.connect_fetching.clear();
-                    for track in tracks {
-                        self.v.remote_tracks.insert(track.uri.clone(), track);
-                    }
-                    for uri in requested {
-                        if !self.v.remote_tracks.contains_key(&uri) {
-                            self.v.connect_skipped.insert(uri);
-                        }
-                    }
-                    if self.v.remote_tracks.len() > 400 {
-                        self.v.remote_tracks.clear();
-                    }
-                }
-                Event::ExtensionTracks(run, id, tracks, to) => self.extension_tracks(run, id, tracks, to),
-                Event::PickedExtension(Some(path)) => self.install_extension(ctx, std::path::Path::new(&path)),
-                Event::PickedExtension(None) => (),
-                Event::PickedBackground(Some(path)) => self.set_custom_background(ctx, Some(&path)),
-                Event::PickedBackground(None) => (),
-                Event::DownloadProgress(uri, title, done, total) => {
-                    self.download_progress(ctx, &uri, &title, done, total);
-                }
-                Event::DownloadDone(uri, outcome) => {
-                    self.download_done(ctx, &uri, outcome);
-                }
-                Event::ExportProgress(id, title, done, total) => {
-                    self.export_progress(ctx, id, &title, done, total);
-                }
-                Event::ExportDone(id, outcome) => {
-                    self.export_done(ctx, id, outcome);
-                }
-                Event::PickedDownloadFolder(path) => {
-                    self.picked_download_folder(ctx, path);
-                }
-                Event::ProfileSaved(username, name, result) => {
-                    match result {
-                        Ok(()) => {
-                            for page in self.pages.values_mut() {
-                                match Arc::make_mut(page) {
-                                    Page::User(u)
-                                        if u.is_current_user || u.username == username =>
-                                    {
-                                        u.display_name = name.clone()
-                                    }
-                                    Page::Profile(p)
-                                        if p.username == username || p.username.is_empty() =>
-                                    {
-                                        p.display_name = name.clone()
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            self.v.menu = None;
-                            self.v.menu_exit = None;
-                            ctx.set_focus(None);
-                            ctx.toast(Some(Icon::Check), tr("Profile updated"));
-                            ctx.request_repaint();
-                        }
-                        Err(()) => {
-                            if let Some(crate::menus::Menu::ProfileEdit { saving, error, .. }) =
-                                self.v.menu.as_mut()
-                            {
-                                *saving = false;
-                                *error = true;
-                            }
-                            ctx.request_repaint();
-                        }
-                    }
-                }
-            }
+            let Ok(event) = self.rx.try_recv() else { break };
+            self.handle(ctx, event);
         }
         self.art.trim(ctx);
         self.sync_canvas(ctx);
         self.resolve(ctx);
-        if self.local.error_serial != self.v.error_serial {
-            self.v.error_serial = self.local.error_serial;
-            if let Some(error) = self.local.error.as_deref() {
-                let code = playback_reason(error);
-                let message = friendly(error);
-                let label = if error.contains("http status 5") {
-                    format!("Spotify error ({code}). Try again later.")
-                } else if message == tr("Couldn’t load this item. Check your connection and try again.") {
-                    format!("Playback stopped ({code}).")
-                } else {
-                    message.to_owned()
-                };
-                ctx.toast(Some(Icon::Warning), label);
-            }
-        }
+        self.report_playback_error(ctx);
         if self.local.finished_serial != self.v.finished {
             self.v.finished = self.local.finished_serial;
             self.v.seek = None
@@ -2372,38 +1785,62 @@ impl Desk {
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }
-        // Defer non-critical background checks until after initial Home & Library render settles.
-        if !self.v.startup_deferred_done && ctx.time >= 1.5 {
-            self.v.startup_deferred_done = true;
-            if !cfg!(test) {
-                self.jobs.dj_access();
-                self.updater.check_quiet();
-            }
-            if !self.v.history_loading && self.v.history_at == 0. {
-                self.v.history_loading = true;
-                self.jobs.history();
-            }
-        }
+        self.start_late_jobs(ctx.time);
         if ctx.time - self.v.saved_at > 15. && self.local.is_playing() {
             self.save_position_async();
             self.v.saved_at = ctx.time
         }
+        ctx.request_repaint_after(self.next_frame_in(ctx))
+    }
+
+    fn report_playback_error(&mut self, ctx: &mut Context) {
+        if self.local.error_serial == self.v.error_serial {
+            return;
+        }
+        self.v.error_serial = self.local.error_serial;
+        let Some(error) = self.local.error.as_deref() else { return };
+        let code = playback_reason(error);
+        let message = friendly(error);
+        let label = if error.contains("http status 5") {
+            format!("Spotify error ({code}). Try again later.")
+        } else if message == tr("Couldn’t load this item. Check your connection and try again.") {
+            format!("Playback stopped ({code}).")
+        } else {
+            message.to_owned()
+        };
+        ctx.toast(Some(Icon::Warning), label);
+    }
+
+    /// Checks that can wait until Home and the library have settled after the start.
+    fn start_late_jobs(&mut self, now: f64) {
+        if self.v.startup_deferred_done || now < 1.5 {
+            return;
+        }
+        self.v.startup_deferred_done = true;
+        if !cfg!(test) {
+            self.jobs.dj_access();
+            self.updater.check_quiet();
+        }
+        if !self.v.history_loading && self.v.history_at == 0. {
+            self.v.history_loading = true;
+            self.jobs.history();
+        }
+    }
+
+    fn next_frame_in(&self, ctx: &Context) -> Duration {
         // What `Jobs` load wakes the window by itself.
         let busy = self.movie.busy() || self.dj.busy() || self.v.pending_play.is_some() || self.audio.audio_loading;
-        let delay = if !ctx.input.keys.is_empty() || ctx.input.released {
+        Duration::from_millis(if !ctx.input.keys.is_empty() || ctx.input.released {
             20
         } else if busy {
             35
-        } else if self.audio.is_playing() {
-            if self.v.expanded || matches!(self.v.pane, Pane::Lyrics | Pane::Details) {
-                125
-            } else {
-                200
-            }
-        } else {
+        } else if !self.audio.is_playing() {
             1500
-        };
-        ctx.request_repaint_after(Duration::from_millis(delay))
+        } else if self.v.expanded || matches!(self.v.pane, Pane::Lyrics | Pane::Details) {
+            125
+        } else {
+            200
+        })
     }
     fn sync_canvas(&mut self, ctx: &mut Context) {
         let uri = self

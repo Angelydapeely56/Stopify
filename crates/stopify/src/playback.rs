@@ -383,7 +383,7 @@ impl Desk {
             }
             if let Some(cluster) = self.v.connect.cluster.as_ref() {
                 let key = connect::AbKey::current(&self.v.connect, &id);
-                if let Some((key, ms)) = self.v.remote_ab.action(key, action, &cluster.player, connect::ab_clock_ms()) {
+                if let Some((key, ms)) = self.v.remote_ab.action(key, action, &cluster.player, session::now_ms()) {
                     let receipt = self.connect.seek_ab(key, ms);
                     self.v.remote_ab.requested(receipt, Instant::now(), ms);
                 }
