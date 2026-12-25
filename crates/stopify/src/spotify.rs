@@ -29,8 +29,9 @@ pub fn head_cover(w: f32) -> f32 {
     // of the layout (the window supplies the larger interface points).
     if w < 600. { 115. } else if w < 860. { 162. } else { 208. }
 }
-fn slab(id: &str, a: Rect) -> Panel {
-    let plain = Material { tint: Some(panel_color()), shadow: 0., ..Material::REGULAR };
+fn slab(id: &str, a: Rect, has_bg: bool) -> Panel {
+    let tint = if has_bg { panel_color().fade(0.70) } else { panel_color() };
+    let plain = Material { tint: Some(tint), shadow: 0., ..Material::REGULAR };
     Panel::new(id, a).padding(0.).corner(8.).material(plain)
 }
 
@@ -95,10 +96,11 @@ impl Desk {
             if list_find { list_find_rect } else { Rect::default() },
         ];
 
+        let has_bg = self.extra.custom_background.is_some();
         if expand < 0.999 {
             self.top_bar(ctx, rect(0., strip, s.width(), TOP), 1. - expand);
             if !full_page {
-                slab("library", shelf).presence(1. - expand).show(ctx, |ui| {
+                slab("library", shelf, has_bg).presence(1. - expand).show(ctx, |ui| {
                     ui.clip = ui.clip.intersect(shelf);
                     if fold > 0.5 { self.spotify_rail(ui) } else { self.spotify_shelf(ui) }
                 });
@@ -140,7 +142,7 @@ impl Desk {
                     self.mixer.panel_width = Some((panel_w - r.delta.x).clamp(296., max_mix));
                 }
             }
-            slab("mix-panel", mix_rect).presence(mix_t).padding(0.).show(ctx, |ui| {
+            slab("mix-panel", mix_rect, has_bg).presence(mix_t).padding(0.).show(ctx, |ui| {
                 ui.clip = ui.clip.intersect(mix_rect);
                 self.spotify_mix_editor(ui);
             });
@@ -149,6 +151,9 @@ impl Desk {
             let bar = self.v.floating[0];
             region(ctx, "player", bar, |ui| {
                 ui.opacity = 1. - expand;
+                if has_bg {
+                    ui.painter().fill(bar, 0., Color::black(0.38));
+                }
                 self.spotify_bar(ui, bar)
             });
         }
@@ -159,7 +164,7 @@ impl Desk {
             self.stage(ctx, Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) }, expand)
         }
         if pane > 0.001 && !mix_editor {
-            slab("inspector", side).show(ctx, |ui| self.side_panel(ui));
+            slab("inspector", side, has_bg).show(ctx, |ui| self.side_panel(ui));
         }
         self.playlist_find_bar(ctx, list_find_rect, list_find, 1.);
         self.recent_searches(ctx);
@@ -238,22 +243,23 @@ impl Desk {
         let mut channel = |n: u8, v: f32| ctx.animate(Id::new(("page-tint", n)), v, Tuning::SMOOTH);
         let tint = Color::rgb(channel(0, tint.r), channel(1, tint.g), channel(2, tint.b));
         let scrolled = self.v.page_scroll;
+        let panel_alpha = shown * if self.extra.custom_background.is_some() { 0.68 } else { 1. };
         // In the background, which is below the page whichever of the two was drawn first.
         let mut p = ctx.background();
         if self.extra.theme == "custom" {
             let theme = css::active();
             let top = theme.bg_top.unwrap_or(panel_color());
             let bottom = theme.bg_bottom.unwrap_or(panel_color());
-            p.gradient(a, 8., top.fade(shown), bottom.fade(shown), vec2(0.25, 1.));
+            p.gradient(a, 8., top.fade(panel_alpha), bottom.fade(panel_alpha), vec2(0.25, 1.));
             return;
         }
-        p.fill(a, 8., panel_color().fade(shown));
+        p.fill(a, 8., panel_color().fade(panel_alpha));
         let inside = p.add_mask(a, 8., false, Feather::default());
         p.with_mask(inside, |p| {
             let mut shade = |y: f32, h: f32, from: Color, to: Color| {
                 let b = sub(a, 0., y - scrolled, a.width(), h);
                 if b.intersects(&a) {
-                    p.gradient(b, 0., from.fade(shown), to.fade(shown), vec2(0., 1.))
+                    p.gradient(b, 0., from.fade(panel_alpha), to.fade(panel_alpha), vec2(0., 1.))
                 }
             };
             let half = tint.lerp(css::active().bg_top.unwrap_or(Color::BLACK), 0.5);
@@ -272,8 +278,12 @@ impl Desk {
         })
     }
     fn top_bar(&mut self, ctx: &mut Context, a: Rect, shown: f32) {
+        let has_bg = self.extra.custom_background.is_some();
         region(ctx, "top-bar", a, |ui| {
             ui.opacity = shown;
+            if has_bg {
+                ui.painter().fill(a, 0., Color::black(0.32));
+            }
             let w = a.width();
             self.history_buttons(ui, sub(a, 12., 16., 72., 32.));
             let field = (w * 0.36).clamp(220., 474.);
@@ -294,9 +304,13 @@ impl Desk {
             let right_of_search = x + 56. + field;
             let mut x = w - 44.;
             self.me(ui, sub(a, x, 16., 32., 32.));
-            for (i, label, route) in [(Icon::Folder, "Local files", Route::Files), (Icon::Clock, "Recents", Route::Recents(0))] {
+            for (i, label, route, on) in [
+                (Icon::Layers, "Extensions", Route::extensions(), matches!(self.route, Route::Extensions(_))),
+                (Icon::Folder, "Local files", Route::Files, self.route == Route::Files),
+                (Icon::Clock, "Recents", Route::Recents(0), matches!(self.route, Route::Recents(_))),
+            ] {
                 x -= 40.;
-                if icon(ui, label, sub(a, x, 14., 36., 36.), i, tr(label), self.route == route) {
+                if icon(ui, label, sub(a, x, 14., 36., 36.), i, tr(label), on) {
                     self.visit(route)
                 }
             }

@@ -455,3 +455,56 @@ fn native_settings_and_interactive_modals_roundtrip() {
     assert_eq!(fields[0].value, json!(false));
     assert_eq!(b2.said(), "after:false");
 }
+
+#[test]
+fn rich_extension_metadata_parses_about_images_examples_and_tags() {
+    let code = r#"
+// @name Genre Organizer
+// @description Auto-sorts your Liked Songs into genre playlists.
+// @about First paragraph explaining how it works.
+// @about Second paragraph with extra details.
+// @icon Sparkles
+// @category Library, Automation, library
+// @image https://example.com/screen1.png
+// @screenshot previews/demo.jpg
+// @image ../escape.png
+// @image script.js
+// @example Quick sort: Open the organizer modal and click Scan.
+// @usage Works automatically on new likes.
+// @homepage https://example.com/organizer
+// @version 2.1
+// @author Liva
+console.log("hi");
+// @example Should not be parsed after code starts
+"#;
+    let m = Meta::parse("org.js", code);
+    assert_eq!(m.name, "Genre Organizer");
+    assert_eq!(m.description, "Auto-sorts your Liked Songs into genre playlists.");
+    assert_eq!(
+        m.about,
+        "First paragraph explaining how it works.\n\nSecond paragraph with extra details."
+    );
+    assert_eq!(m.display_icon(), Icon::Sparkles);
+    assert_eq!(m.tags, vec!["Library", "Automation"]);
+    assert_eq!(m.images, vec!["https://example.com/screen1.png", "previews/demo.jpg"]);
+    assert_eq!(
+        m.examples,
+        vec![
+            "Quick sort: Open the organizer modal and click Scan.",
+            "Works automatically on new likes.",
+        ]
+    );
+    assert_eq!(m.homepage, "https://example.com/organizer");
+    assert!(extension_image_set("https://example.com/screen1.png").is_some());
+    assert!(extension_image_set("previews/demo.jpg")
+        .is_some_and(|s| s.sources[0].url.starts_with("stopify-ext-asset:")));
+    assert!(extension_image_set("../escape.png").is_none());
+    assert!(extension_image_set("script.js").is_none());
+
+    for (file, code) in EXAMPLES {
+        let m = Meta::parse(file, code);
+        assert!(!m.about.is_empty(), "{file} should have @about");
+        assert!(!m.examples.is_empty(), "{file} should have @example");
+        assert!(!m.tags.is_empty(), "{file} should have @category");
+    }
+}

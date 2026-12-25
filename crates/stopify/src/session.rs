@@ -216,23 +216,48 @@ impl Desk {
                 .collect()
         }
     }
-    pub fn new(s: AuthSession) -> Self {
+}
+
+/// Thread-safe startup bundle built concurrently with window and GPU initialization.
+pub(crate) struct PreloadedDesk {
+    prefs: Preferences,
+    extra: Extras,
+    cached_access: Option<bool>,
+    skin: Skin,
+    jobs: Jobs,
+    rx: mpsc::Receiver<Event>,
+    player: Player,
+    audio: Arc<PlayerState>,
+    downloads: OfflineManifest,
+    history_log: connect::History,
+    connect: connect::Receiver,
+    loading: HashMap<Route, u64>,
+    serial: u64,
+    restore: Option<Route>,
+    needs_save: bool,
+}
+
+impl PreloadedDesk {
+    pub(crate) fn build(s: AuthSession, preloaded: Option<Extras>) -> Self {
         let prefs = user_data::load_preferences();
-        let mut extra: Extras = match std::fs::read(extras_path()) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(extra) => extra,
-                Err(_) => {
-                    let _ = std::fs::write(extras_path().with_extension("json.bak"), &bytes);
-                    Extras {
-                        lyric_size: 1,
-                        ..Default::default()
+        let mut extra: Extras = match preloaded {
+            Some(extra) => extra,
+            None => match std::fs::read(extras_path()) {
+                Ok(bytes) => match serde_json::from_slice(&bytes) {
+                    Ok(extra) => extra,
+                    Err(_) => {
+                        let _ = std::fs::write(extras_path().with_extension("json.bak"), &bytes);
+                        Extras {
+                            lyric_size: 1,
+                            ..Default::default()
+                        }
                     }
-                }
-            },
-            Err(_) => Extras {
-                zoom_percent: Some(DEFAULT_ZOOM),
-                lyric_size: 1,
-                ..Default::default()
+                },
+                Err(_) => Extras {
+                    zoom_percent: Some(DEFAULT_ZOOM),
+                    lyric_size: 1,
+                    ..Default::default()
+                },
             },
         };
         let language_first = extra.language.is_none();
@@ -254,6 +279,11 @@ impl Desk {
                 extra.audio_quality = AudioQuality::VeryHigh;
             }
             extra.quality_split = true;
+        }
+        let close_migrated = !extra.close_behavior_v2;
+        if close_migrated {
+            extra.close_behavior = CloseBehavior::Quit;
+            extra.close_behavior_v2 = true;
         }
         extra.validate_eq();
         stopify_core::spclient::set_audio_quality(extra.audio_quality);
@@ -277,10 +307,16 @@ impl Desk {
         let manifest = OfflineManifest::default_path();
         let downloads = match OfflineManifest::try_load(&manifest) {
             Ok(mut downloads) => {
-                if downloads.prune_missing(&cache) {
+                if !downloads.playlists.is_empty() && downloads.prune_missing(&cache) {
                     let _ = downloads.save_default();
                 }
-                downloads.cleanup_orphans(&cache);
+                if !cfg!(test) {
+                    let bg_downloads = downloads.clone();
+                    let bg_cache = cache.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = bg_downloads.cleanup_orphans(&bg_cache);
+                    });
+                }
                 downloads
             }
             // Keep the audio, it is reused if the playlist is downloaded again.
@@ -309,42 +345,104 @@ impl Desk {
         if new_id {
             extra.connect_id = device_id;
         }
+        let history_log = connect::History::spawn(
+            s.clone(),
+            player.clone(),
+            extra.connect_id.clone(),
+            !extra.no_history && !cfg!(test),
+        );
+        let connect = connect::Receiver::spawn(
+            s,
+            jobs.clone(),
+            player.clone(),
+            extra.connect_id.clone(),
+            !extra.no_connect && !cfg!(test),
+        );
+        // Pre-decode custom wallpaper while the window and GPU initialize so frame 1 paints without flash.
+        if let Some(bg) = extra.custom_background.as_deref() {
+            jobs.image(format!("stopify-cover:{bg}"), false, true);
+        }
+        let mut serial = 0u64;
+        let mut loading = HashMap::new();
+        for r in [
+            Route::home(),
+            Route::Profile,
+            Route::library(),
+            Route::item(LIKED),
+        ] {
+            serial += 1;
+            loading.insert(r.clone(), serial);
+            jobs.load(r, serial, true);
+        }
+        let mut restore = None;
+        if restore_for_account(&prefs.last_account, &account) && !prefs.last_track_uri.is_empty() {
+            let r = if local_files::is_local_uri(&prefs.last_track_uri) {
+                Some(Route::Files)
+            } else {
+                Route::link(&prefs.last_context_uri)
+                    .or_else(|| Route::link(&prefs.last_track_uri))
+            };
+            if let Some(r) = r {
+                if !loading.contains_key(&r) {
+                    serial += 1;
+                    loading.insert(r.clone(), serial);
+                    jobs.load(r.clone(), serial, true);
+                }
+                restore = Some(r);
+            }
+        }
+        Self {
+            prefs,
+            extra,
+            cached_access,
+            skin,
+            jobs,
+            rx,
+            player,
+            audio,
+            downloads,
+            history_log,
+            connect,
+            loading,
+            serial,
+            restore,
+            needs_save: language_first || new_id || search_history_migrated || close_migrated,
+        }
+    }
+}
+
+impl Desk {
+    pub fn new(s: AuthSession) -> Self {
+        Self::from_preloaded(PreloadedDesk::build(s, None))
+    }
+
+    pub(crate) fn from_preloaded(p: PreloadedDesk) -> Self {
         let mut d = Self {
             #[cfg(windows)]
             startup: None,
             #[cfg(windows)]
             setup_child: None,
             dj: Default::default(),
-            dj_access: if cfg!(test) {
-                Some(true)
-            } else {
-                cached_access
-            },
-            history_log: connect::History::spawn(s.clone(), player.clone(), extra.connect_id.clone(), !extra.no_history && !cfg!(test)),
-            connect: connect::Receiver::spawn(
-                s,
-                jobs.clone(),
-                player.clone(),
-                extra.connect_id.clone(),
-                !extra.no_connect && !cfg!(test),
-            ),
+            dj_access: if cfg!(test) { Some(true) } else { p.cached_access },
+            history_log: p.history_log,
+            connect: p.connect,
             media: None,
             extensions: Default::default(),
             hotkeys: None,
-            jobs,
-            rx,
-            player,
-            audio: audio.clone(),
-            local: audio,
-            prefs,
-            extra,
-            downloads,
+            jobs: p.jobs,
+            rx: p.rx,
+            player: p.player,
+            audio: p.audio.clone(),
+            local: p.audio,
+            prefs: p.prefs,
+            extra: p.extra,
+            downloads: p.downloads,
             download: None,
             route: Route::home(),
             pages: Pages::new(),
-            loading: HashMap::new(),
+            loading: p.loading,
             errors: HashMap::new(),
-            serial: 0,
+            serial: p.serial,
             likes: HashSet::new(),
             pending: None,
             art: Art::default(),
@@ -354,48 +452,21 @@ impl Desk {
             news: updater::News::startup(),
             v: View::default(),
             #[cfg(not(feature = "lab"))]
-            look: Look::of(skin),
+            look: Look::of(p.skin),
             #[cfg(feature = "lab")]
-            look: if skin == Skin::Glass { lab::look() } else { Look::of(skin) },
+            look: if p.skin == Skin::Glass { lab::look() } else { Look::of(p.skin) },
             #[cfg(feature = "lab")]
             lab: Default::default(),
         };
         d.v.connect = d.connect.snapshot();
+        d.v.restore = p.restore;
         d.restore_interface();
-        if language_first || new_id || search_history_migrated {
+        if p.needs_save {
             d.save();
         }
-        if !cfg!(test) {
-            d.jobs.dj_access();
-            d.updater.check_quiet();
-        }
-        for r in [
-            Route::home(),
-            Route::Profile,
-            Route::library(),
-            Route::item(LIKED),
-        ] {
-            d.reload(r)
-        }
-        if restore_for_account(&d.prefs.last_account, &account)
-            && !d.prefs.last_track_uri.is_empty()
-        {
-            let r = if local_files::is_local_uri(&d.prefs.last_track_uri) {
-                Some(Route::Files)
-            } else {
-                Route::link(&d.prefs.last_context_uri)
-                    .or_else(|| Route::link(&d.prefs.last_track_uri))
-            };
-            if let Some(r) = r {
-                d.ensure(&r);
-                d.v.restore = Some(r)
-            }
-        }
-        d.v.history_loading = true;
         d.v.transition = Transition::Reveal;
         d.v.transition_at = -1.;
         d.v.entered = -1.;
-        d.jobs.history();
         d
     }
     pub fn history_items(&self) -> Vec<RecentItem> {
@@ -627,6 +698,10 @@ impl Desk {
             self.reload(Route::Profile);
             return;
         }
+        if matches!(r, Route::Extensions(_)) {
+            self.extensions.scanned = None;
+            return;
+        }
         self.serial += 1;
         self.errors.remove(&r);
         self.loading.insert(r.clone(), self.serial);
@@ -634,7 +709,7 @@ impl Desk {
         self.jobs.load(r, self.serial, known)
     }
     pub fn ensure(&mut self, r: &Route) {
-        if *r != Route::Settings
+        if !matches!(r, Route::Settings | Route::Extensions(_))
             && !self.pages.contains_key(r)
             && !self.loading.contains_key(r)
             && !self.errors.contains_key(r)
@@ -1552,6 +1627,71 @@ impl Desk {
         }
     }
 
+    pub fn set_custom_background(&mut self, ctx: &mut Context, source: Option<&str>) {
+        let covers = user_data::data_dir().join("covers");
+        let remove_old = |old: String, covers: &std::path::Path| {
+            use std::path::Component;
+            let path = PathBuf::from(old);
+            if path.starts_with(covers)
+                && path.components().all(|c| !matches!(c, Component::ParentDir))
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        };
+        if let Some(source) = source {
+            use std::io::Cursor;
+            use std::time::{SystemTime, UNIX_EPOCH};
+            let bytes = match std::fs::read(source) {
+                Ok(bytes) if !bytes.is_empty() && bytes.len() <= 16 * 1024 * 1024 => bytes,
+                _ => {
+                    ctx.toast(Some(Icon::Warning), tr("Couldn’t use this image"));
+                    return;
+                }
+            };
+            let valid = image::ImageReader::new(Cursor::new(&bytes))
+                .with_guessed_format()
+                .ok()
+                .is_some_and(|mut reader| {
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(8192);
+                    limits.max_image_height = Some(8192);
+                    limits.max_alloc = Some(128 * 1024 * 1024);
+                    reader.limits(limits);
+                    reader.decode().is_ok()
+                });
+            if !valid {
+                ctx.toast(Some(Icon::Warning), tr("Couldn’t use this image"));
+                return;
+            }
+            if std::fs::create_dir_all(&covers).is_err() {
+                ctx.toast(Some(Icon::Warning), tr("Couldn’t use this image"));
+                return;
+            }
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = covers.join(format!("bg-{stamp}.img"));
+            if std::fs::write(&path, &bytes).is_err() {
+                ctx.toast(Some(Icon::Warning), tr("Couldn’t use this image"));
+                return;
+            }
+            if let Some(old) = self
+                .extra
+                .custom_background
+                .replace(path.to_string_lossy().into_owned())
+            {
+                remove_old(old, &covers);
+            }
+            ctx.toast(Some(Icon::Check), tr("Custom background updated"));
+        } else if let Some(old) = self.extra.custom_background.take() {
+            remove_old(old, &covers);
+            ctx.toast(Some(Icon::Check), tr("Custom background removed"));
+        }
+        self.save();
+        ctx.request_repaint();
+    }
+
     pub fn set_playlist_cover(&mut self, ctx: &mut Context, uri: &str, source: Option<&str>) {
         if !uri.starts_with("spotify:") {
             return;
@@ -1625,7 +1765,7 @@ impl Desk {
             self.reload(Route::library());
         }
         let current = self.route.clone();
-        if current != Route::Settings {
+        if !matches!(current, Route::Settings | Route::Extensions(_)) {
             self.ensure(&current);
         }
         self.save();
@@ -1805,9 +1945,10 @@ impl Desk {
         self.sleep_poll(Some(ctx));
         self.extra.graphics.apply(ctx, self.extra.eco, self.extra.reduce);
         self.jobs.woken.store(false, std::sync::atomic::Ordering::Release);
-        for n in 0..=10 {
-            if n == 10 {
-                // The rest can wait for the next frame, but not for longer.
+        let drain_start = Instant::now();
+        for n in 0..=32 {
+            if n == 32 || (n >= 8 && drain_start.elapsed() >= Duration::from_millis(6)) {
+                // Keep frames responsive while draining cached pages & covers on frame 1.
                 ctx.request_repaint();
                 break;
             }
@@ -2132,6 +2273,8 @@ impl Desk {
                 Event::ExtensionReply(run, id, outcome) => self.extension_reply(run, id, outcome),
                 Event::PickedExtension(Some(path)) => self.install_extension(ctx, std::path::Path::new(&path)),
                 Event::PickedExtension(None) => (),
+                Event::PickedBackground(Some(path)) => self.set_custom_background(ctx, Some(&path)),
+                Event::PickedBackground(None) => (),
                 Event::DownloadProgress(uri, title, done, total) => {
                     self.download_progress(ctx, &uri, &title, done, total);
                 }
@@ -2210,6 +2353,18 @@ impl Desk {
         self.extensions_step(Some(ctx));
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
+        }
+        // Defer non-critical background checks until after initial Home & Library render settles.
+        if !self.v.startup_deferred_done && ctx.time >= 1.5 {
+            self.v.startup_deferred_done = true;
+            if !cfg!(test) {
+                self.jobs.dj_access();
+                self.updater.check_quiet();
+            }
+            if !self.v.history_loading && self.v.history_at == 0. {
+                self.v.history_loading = true;
+                self.jobs.history();
+            }
         }
         if ctx.time - self.v.saved_at > 15. && self.local.is_playing() {
             self.save_position_async();

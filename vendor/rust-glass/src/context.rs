@@ -371,12 +371,16 @@ impl Default for Context {
 impl Context {
     /// Creates the state of a window with the default theme.
     pub fn new() -> Self {
+        Self::new_with_text(TextEngine::new())
+    }
+
+    pub(crate) fn new_with_text(text: TextEngine) -> Self {
         Self {
             input: Input::new(),
             theme: Theme::default(),
             paint: Paint::default(),
             graphics: String::new(),
-            text: TextEngine::new(),
+            text,
             time: 0.0,
             dt: 0.0,
             frame: 0,

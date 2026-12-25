@@ -55,6 +55,7 @@ pub enum Event {
     ProfileSaved(String, String, Result<(), ()>),
     PickedDownloadFolder(Option<String>),
     PickedExtension(Option<String>),
+    PickedBackground(Option<String>),
     /// Songs for an extension: its run, its request, and what they are for.
     ExtensionTracks(u64, u64, Vec<Track>, extensions::TrackUse),
     /// Async Spotify host response for an extension request.
@@ -246,10 +247,10 @@ impl Jobs {
                     .unwrap_or_default(),
             ),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
-            Route::Cards(_) => {
+            Route::Cards(_) | Route::Extensions(_) => {
                 return Err(SpotifyError::Status {
                     status: 200,
-                    body: "card pages are local".into(),
+                    body: "local page".into(),
                 });
             }
         })
@@ -258,17 +259,22 @@ impl Jobs {
     pub fn image(&self, url: String, avatar: bool, full: bool) {
         fn local_cover_bytes(url: &str) -> Option<Vec<u8>> {
             use std::path::Component;
-            let raw = url.strip_prefix("stopify-cover:")?;
+            let (raw, root) = if let Some(raw) = url.strip_prefix("stopify-cover:") {
+                (raw, stopify_core::user_data::data_dir().join("covers"))
+            } else if let Some(raw) = url.strip_prefix("stopify-ext-asset:") {
+                (raw, stopify_core::user_data::data_dir().join("extensions"))
+            } else {
+                return None;
+            };
             let path = PathBuf::from(raw);
-            let covers = stopify_core::user_data::data_dir().join("covers");
             if !path.is_absolute()
-                || !path.starts_with(&covers)
+                || !path.starts_with(&root)
                 || path.components().any(|c| c == Component::ParentDir)
             {
                 return None;
             }
             let meta = std::fs::symlink_metadata(&path).ok()?;
-            if !meta.file_type().is_file() || meta.len() > 8 * 1024 * 1024 {
+            if !meta.file_type().is_file() || meta.len() > 16 * 1024 * 1024 {
                 return None;
             }
             std::fs::read(&path).ok()
@@ -298,8 +304,8 @@ impl Jobs {
                     }
                     (avg, backdrop)
                 };
-                // The big player at a scale of 2. Larger originals only cost memory.
-                let most = if full { 1280 } else { COVER_PX };
+                // Full-size previews and custom wallpapers stay crisp up to 1920 px.
+                let most = if full { 1920 } else { COVER_PX };
                 let img = if img.width().max(img.height()) > most {
                     img.resize(most, most, image::imageops::FilterType::Triangle)
                 } else {
@@ -413,6 +419,10 @@ impl Jobs {
     pub fn pick_extension(&self) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::PickedExtension(native::pick_extension())));
+    }
+    pub fn pick_background(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::PickedBackground(native::pick_image())));
     }
     pub fn export_tracks(
         &self,

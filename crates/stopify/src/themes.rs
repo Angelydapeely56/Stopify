@@ -224,34 +224,91 @@ impl Desk {
         if pill(ui, "custom-theme", edit, tr("Custom theme"), Some(Icon::Pencil), custom) && !custom {
             self.set_theme(ui.ctx, "custom");
         }
-        if !custom { return; }
-        let a = row(ui, 56.);
-        let theme = self.extra.custom_colors.theme(self.extra.skin.unwrap_or_default());
-        ui.painter().gradient(a, 12., theme.bg_top.unwrap(), theme.bg_bottom.unwrap(), vec2(1., 0.));
-        ui.painter().stroke(a, 12., 1., Color::white(0.16));
-        text(ui, a.shrink2(vec2(16., 0.)), tr("Gradient"), 15., Weight::Semibold, WHITE);
-        let mut palette = self.extra.custom_colors;
-        for (label, rgb) in [
-            (tr("Gradient top"), &mut palette.top),
-            (tr("Gradient bottom"), &mut palette.bottom),
-            (tr("Accent color"), &mut palette.accent),
-        ] {
-            let b = self.setting_with(ui, label, 140.);
-            let mut color = Color::hex(*rgb);
-            let r = ui.in_rect(label, sub(b, 94., 2., 46., 30.), |ui| ui.color_picker(&mut color));
-            ui.ctx.access_label(r.id, label);
-            *rgb = color.to_hex();
-            text(ui, sub(b, 0., 0., 90., 34.), &format!("#{:06X}", *rgb), 14., Weight::Medium, MUTED);
+        if custom {
+            let a = row(ui, 56.);
+            let theme = self.extra.custom_colors.theme(self.extra.skin.unwrap_or_default());
+            ui.painter().gradient(a, 12., theme.bg_top.unwrap(), theme.bg_bottom.unwrap(), vec2(1., 0.));
+            ui.painter().stroke(a, 12., 1., Color::white(0.16));
+            text(ui, a.shrink2(vec2(16., 0.)), tr("Gradient"), 15., Weight::Semibold, WHITE);
+            let mut palette = self.extra.custom_colors;
+            for (label, rgb) in [
+                (tr("Gradient top"), &mut palette.top),
+                (tr("Gradient bottom"), &mut palette.bottom),
+                (tr("Accent color"), &mut palette.accent),
+            ] {
+                let b = self.setting_with(ui, label, 140.);
+                let mut color = Color::hex(*rgb);
+                let r = ui.in_rect(label, sub(b, 94., 2., 46., 30.), |ui| ui.color_picker(&mut color));
+                ui.ctx.access_label(r.id, label);
+                *rgb = color.to_hex();
+                text(ui, sub(b, 0., 0., 90., 34.), &format!("#{:06X}", *rgb), 14., Weight::Medium, MUTED);
+            }
+            let a = row(ui, 36.);
+            if pill(ui, "reset-colors", sub(a, 0., 0., 156., 36.), tr("Reset colors"), None, false) {
+                palette = Palette::default();
+            }
+            if palette != self.extra.custom_colors {
+                self.extra.custom_colors = palette;
+                self.v.color_dirty = true;
+                ui.ctx.request_repaint();
+            }
         }
-        let a = row(ui, 36.);
-        if pill(ui, "reset-colors", sub(a, 0., 0., 156., 36.), tr("Reset colors"), None, false) {
-            palette = Palette::default();
+
+        // Custom background image (works in both Liquid Glass and Spotify themes).
+        ui.space(6.);
+        let bg_head = row(ui, 28.);
+        self.v.settings_find.mark(ui, bg_head, tr("Custom background"));
+        text(ui, sub(bg_head, 0., 0., bg_head.width() - 90., 28.), tr("Custom background"), 15., Weight::Semibold, WHITE);
+        let has_bg = self.extra.custom_background.is_some();
+        right(
+            ui,
+            sub(bg_head, bg_head.width() - 90., 0., 90., 28.),
+            if has_bg { tr("Active") } else { tr("Default") },
+            13.5,
+            Weight::Medium,
+            if has_bg { accent_color() } else { MUTED },
+        );
+        if let Some(path) = self.extra.custom_background.clone() {
+            let preview_row = row(ui, 68.);
+            {
+                let mut p = ui.painter();
+                p.fill(preview_row, 12., Color::white(0.04));
+                p.stroke(preview_row, 12., 1., Color::white(0.09));
+            }
+            let thumb = sub(preview_row, 8., 8., 96., 52.);
+            let art = custom_background_art(&path);
+            self.cover(ui, thumb, &art, false, Icon::Photo);
+            let change_w = button_width(ui, tr("Change image…"), 13.5, 38., 138.);
+            let remove_w = button_width(ui, tr("Remove"), 13.5, 38., 98.);
+            let rx = preview_row.width() - remove_w - 10.;
+            if pill(ui, "custom-bg-remove", sub(preview_row, rx, 16., remove_w, 36.), tr("Remove"), Some(Icon::Trash), false) {
+                self.set_custom_background(ui.ctx, None);
+            }
+            let cx = (rx - change_w - 8.).max(114.);
+            if pill(ui, "custom-bg-change", sub(preview_row, cx, 16., change_w, 36.), tr("Change image…"), Some(Icon::Photo), false) {
+                self.jobs.pick_background();
+            }
+            let dim_slot = self.setting_with(ui, tr("Background dim"), 230.);
+            let mut dim = self.extra.custom_background_dim.min(85) as f32;
+            let track = sub(dim_slot, 0., 1., (dim_slot.width() - 52.).max(40.), 32.);
+            let r = ui.in_rect("custom-bg-dim", track, |ui| {
+                ui.add(Slider::new(&mut dim, 0.0..=85.0).step(1.).width(track.width()).scale(0.72).tint(accent_color()))
+            });
+            ui.ctx.access_label(r.id, tr("Background dim"));
+            right(ui, sub(dim_slot, dim_slot.width() - 48., 0., 48., 34.), &format!("{dim:.0}%"), 13.5, Weight::Semibold, WHITE);
+            if r.changed() {
+                self.extra.custom_background_dim = dim.round().clamp(0., 85.) as u8;
+                self.v.color_dirty = true;
+                ui.ctx.request_repaint();
+            }
+        } else {
+            let a = row(ui, 38.);
+            let w = button_width(ui, tr("Choose image…"), 14., 40., 164.);
+            if pill(ui, "custom-bg-pick", sub(a, 0., 0., w, 38.), tr("Choose image…"), Some(Icon::Photo), false) {
+                self.jobs.pick_background();
+            }
         }
-        if palette != self.extra.custom_colors {
-            self.extra.custom_colors = palette;
-            self.v.color_dirty = true;
-            ui.ctx.request_repaint();
-        }
+        settings::setting_hint(ui, tr("Use a custom wallpaper image in both Liquid Glass and Spotify themes."));
     }
 
     pub fn set_theme(&mut self, ctx: &mut Context, id: &str) {

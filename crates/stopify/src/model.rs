@@ -13,6 +13,8 @@ pub enum Route {
     Recents(u64),
     Files,
     Settings,
+    /// Extensions gallery (`""`) or a single extension's detail page (`"<file>"`).
+    Extensions(String),
     Profile,
     Lyrics(String),
     User(String),
@@ -25,6 +27,12 @@ impl Route {
     }
     pub fn library() -> Self {
         Self::Library(String::new())
+    }
+    pub fn extensions() -> Self {
+        Self::Extensions(String::new())
+    }
+    pub fn extension(file: &str) -> Self {
+        Self::Extensions(file.to_owned())
     }
     pub fn item(u: &str) -> Self {
         Self::Item(if u == LIKED_SONGS_URI { LIKED } else { u }.into(), 0)
@@ -153,6 +161,16 @@ pub fn playlist_cover_art(path: &str) -> ImageSet {
             url: format!("stopify-cover:{path}"),
             width: Some(640),
             height: Some(640),
+        }],
+    }
+}
+
+pub fn custom_background_art(path: &str) -> ImageSet {
+    ImageSet {
+        sources: vec![ImageSource {
+            url: format!("stopify-cover:{path}"),
+            width: Some(1920),
+            height: Some(1080),
         }],
     }
 }
@@ -292,6 +310,13 @@ pub struct ArtistModal {
     pub opened: f64,
     pub closing_at: Option<f64>,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ExtensionsView {
+    #[default]
+    Grid,
+    List,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FpsLimit {
     Fps60,
@@ -608,6 +633,9 @@ pub struct Extras {
     pub custom_colors: themes::Palette,
     /// The extensions that are on.
     pub extensions: Vec<extensions::Enabled>,
+    /// Layout chosen in the Extensions tab (Grid or List).
+    #[serde(default)]
+    pub extensions_view: ExtensionsView,
     pub last_volume: Option<f32>,
     pub history: Vec<String>,
     /// Songs played here, the latest first.
@@ -641,6 +669,15 @@ pub struct Extras {
     pub eco: bool,
     pub fps_limit: FpsLimit,
     pub close_behavior: CloseBehavior,
+    /// One-time migration so existing installs switch from the legacy tray default to Quit.
+    #[serde(default)]
+    pub close_behavior_v2: bool,
+    /// Local custom background image path inside `data_dir()/covers` (works in both Liquid Glass and Spotify skins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_background: Option<String>,
+    /// Readability dim overlay strength (0..=85%) applied over the custom background image.
+    #[serde(default = "default_bg_dim")]
+    pub custom_background_dim: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<WindowBounds>,
     /// Version the listener dismissed from the sidebar update banner.
@@ -725,6 +762,9 @@ pub struct Extras {
 }
 fn normal_size() -> usize {
     1
+}
+fn default_bg_dim() -> u8 {
+    45
 }
 fn flat_eq() -> [f32; EQ_BANDS] {
     [0.0; EQ_BANDS]
@@ -1033,6 +1073,10 @@ pub struct View {
     pub selection_anchor: Option<usize>,
     /// Pending album-vs-solo-song navigation `(album_route, track_route)` when the album wasn't cached yet.
     pub open_song_release: Option<(Route, Route)>,
+    /// Search/filter query inside the Extensions tab.
+    pub extensions_query: String,
+    /// Whether non-critical startup requests (update check, DJ probe, search history) have been fired.
+    pub startup_deferred_done: bool,
     /// Cached sorted/filtered playlist row order keyed by `(tracks_ptr, tracks_len, sort, query)`.
     pub list_order: Option<(usize, usize, PlaylistSortSetting, String, std::rc::Rc<Vec<usize>>)>,
 }
@@ -1300,6 +1344,7 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Recents(_) => Some(2),
         Route::Files => Some(3),
         Route::Library(_) => Some(4),
+        Route::Extensions(_) => Some(5),
         _ => None,
     }
 }
@@ -1437,6 +1482,13 @@ mod tests {
         let extras: Extras = serde_json::from_str("{}").unwrap();
         assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
         assert_eq!(extras.close_behavior, CloseBehavior::Quit);
+        assert!(!extras.close_behavior_v2);
+        assert_eq!(extras.extensions_view, ExtensionsView::Grid);
+        assert_eq!(extras.custom_background, None);
+        assert_eq!(extras.custom_background_dim, 45);
+        let legacy: Extras = serde_json::from_str(r#"{"close_behavior":"MinimizeToTray"}"#).unwrap();
+        assert_eq!(legacy.close_behavior, CloseBehavior::MinimizeToTray);
+        assert!(!legacy.close_behavior_v2);
         assert_eq!(extras.window_bounds, None);
         assert!(WindowBounds { width: 1200., height: 800., maximized: false }.sanitized().is_some());
         assert!(WindowBounds { width: 100., height: 800., maximized: false }.sanitized().is_none());

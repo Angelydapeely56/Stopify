@@ -69,14 +69,15 @@ impl Look {
     }
 }
 pub fn glow(ctx: &mut Context) -> ImageId {
-    let mut pixels = Vec::with_capacity(256 * 256 * 4);
-    for i in 0..65536 {
-        let x = (i % 256) as f32 / 127.5 - 1.;
-        let y = (i / 256) as f32 / 127.5 - 1.;
+    const N: usize = 128;
+    let mut pixels = Vec::with_capacity(N * N * 4);
+    for i in 0..(N * N) {
+        let x = (i % N) as f32 / ((N - 1) as f32 * 0.5) - 1.;
+        let y = (i / N) as f32 / ((N - 1) as f32 * 0.5) - 1.;
         let a = (1. - x * x - y * y).max(0.).powi(3);
         pixels.extend_from_slice(&[255, 255, 255, (255. * a) as u8])
     }
-    ctx.add_image(256, 256, pixels)
+    ctx.add_image(N as u32, N as u32, pixels)
 }
 pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
     background_bleed(ctx, g, color, 0.);
@@ -1288,6 +1289,45 @@ impl Art {
         );
         self.trim(ctx);
         ctx.request_repaint()
+    }
+    /// Draws a user-selected custom background image full-bleed (aspect-fill) onto `ctx.background()`,
+    /// followed by a readability dimming scrim. Returns `true` when the image texture is ready and drawn.
+    pub fn custom_wallpaper(
+        &mut self,
+        ctx: &mut Context,
+        jobs: &Jobs,
+        path: &str,
+        dim: u8,
+    ) -> bool {
+        let art = custom_background_art(path);
+        let side = ctx.screen.width().max(ctx.screen.height()).max(1280.);
+        let Some((id, born, aspect)) = self.picture(ctx, jobs, &art, side, ArtworkQuality::Highest) else {
+            return false;
+        };
+        let alpha = if ctx.theme.reduce_motion || born == f64::NEG_INFINITY {
+            1.
+        } else {
+            ((ctx.time - born) * 4.5).clamp(0., 1.) as f32
+        };
+        if alpha < 1. {
+            ctx.request_repaint();
+        }
+        let s = ctx.screen;
+        let target = (s.width() / s.height().max(1.)).max(0.01);
+        let aspect = aspect.max(0.01);
+        let (u_w, u_h) = if aspect > target {
+            (target / aspect, 1.)
+        } else {
+            (1., aspect / target)
+        };
+        let uv = rect((1. - u_w) * 0.5, (1. - u_h) * 0.5, u_w, u_h);
+        let mut p = ctx.background();
+        p.image(s, 0., id, uv, Color::white(alpha));
+        let scrim = (dim.min(90) as f32 / 100.) * alpha;
+        if scrim > 0.001 {
+            p.fill(s, 0., Color::black(scrim));
+        }
+        true
     }
     /// `light` is the brightest the picture may get behind text, from 0 to 255.
     pub fn wallpaper(&mut self, ctx: &mut Context, art: Option<&ImageSet>, g: ImageId, color: u32, light: f32) {

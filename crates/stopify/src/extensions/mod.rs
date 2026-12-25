@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 mod bridge;
 mod engine;
+mod ui;
 
 const README: &str = include_str!("README.md");
 const EXAMPLES: [(&str, &str); 3] = [
@@ -45,8 +46,14 @@ pub struct Enabled {
 pub struct Meta {
     pub name: String,
     pub description: String,
+    pub about: String,
     pub version: String,
     pub author: String,
+    pub icon: String,
+    pub homepage: String,
+    pub tags: Vec<String>,
+    pub images: Vec<String>,
+    pub examples: Vec<String>,
     pub network: bool,
     pub library: bool,
     pub playlists: bool,
@@ -56,8 +63,17 @@ impl Meta {
     fn parse(file: &str, code: &str) -> Self {
         let mut meta = Self::default();
         let mut asked = false;
-        for line in code.lines().take(60) {
-            let line = line.trim().trim_start_matches(['/', '*', ' ', '\t']);
+        for line in code.lines().take(160) {
+            let trimmed = line.trim();
+            if !(trimmed.is_empty()
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+                || trimmed.starts_with("*/"))
+            {
+                break;
+            }
+            let line = trimmed.trim_start_matches(['/', '*', ' ', '\t']);
             let Some((key, value)) = line
                 .strip_prefix('@')
                 .and_then(|l| l.split_once(char::is_whitespace))
@@ -65,11 +81,50 @@ impl Meta {
             else {
                 continue;
             };
-            let slot = match key.to_ascii_lowercase().as_str() {
-                "name" => &mut meta.name,
-                "description" => &mut meta.description,
-                "version" => &mut meta.version,
-                "author" => &mut meta.author,
+            match key.to_ascii_lowercase().as_str() {
+                "name" if meta.name.is_empty() => meta.name = plain(value, 200),
+                "description" if meta.description.is_empty() => meta.description = plain(value, 240),
+                "about" | "longdescription" | "details" => {
+                    let paragraph = plain(value, 600);
+                    if !paragraph.is_empty() && meta.about.len() < 2400 {
+                        if !meta.about.is_empty() {
+                            meta.about.push_str("\n\n");
+                        }
+                        meta.about.push_str(&paragraph);
+                    }
+                }
+                "version" if meta.version.is_empty() => meta.version = plain(value, 40),
+                "author" if meta.author.is_empty() => meta.author = plain(value, 120),
+                "icon" if meta.icon.is_empty() => meta.icon = plain(value, 40),
+                "homepage" | "url" | "source" if meta.homepage.is_empty() => {
+                    let url = value.trim();
+                    if url.starts_with("https://") {
+                        meta.homepage = url.chars().take(240).collect();
+                    }
+                }
+                "category" | "tag" | "tags" => {
+                    for part in value.split(',') {
+                        let tag = plain(part, 28);
+                        if !tag.is_empty()
+                            && meta.tags.len() < 6
+                            && !meta.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))
+                        {
+                            meta.tags.push(tag);
+                        }
+                    }
+                }
+                "image" | "screenshot" | "preview" | "banner" => {
+                    let raw = value.trim();
+                    if meta.images.len() < 8 && valid_extension_image(raw) {
+                        meta.images.push(raw.to_owned());
+                    }
+                }
+                "example" | "usage" => {
+                    let ex = plain(value, 360);
+                    if !ex.is_empty() && meta.examples.len() < 10 {
+                        meta.examples.push(ex);
+                    }
+                }
                 "permission" | "permissions" => {
                     asked = true;
                     for token in value.split(|c: char| c == ',' || c.is_whitespace()) {
@@ -83,12 +138,8 @@ impl Meta {
                             _ => (),
                         }
                     }
-                    continue;
                 }
-                _ => continue,
-            };
-            if slot.is_empty() {
-                *slot = plain(value, 200)
+                _ => (),
             }
         }
         if meta.name.is_empty() {
@@ -138,7 +189,7 @@ impl Meta {
             || (self.library && !granted.library)
             || (self.playlists && !granted.playlists)
     }
-    fn permission_labels(&self) -> Vec<&'static str> {
+    pub(super) fn permission_labels(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.network {
             out.push("Internet");
@@ -150,6 +201,50 @@ impl Meta {
         }
         out
     }
+    pub(super) fn display_icon(&self) -> Icon {
+        if self.icon.is_empty() {
+            Icon::Layers
+        } else {
+            icon_named(&self.icon)
+        }
+    }
+}
+fn valid_extension_image(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 300 {
+        return false;
+    }
+    if raw.starts_with("https://") {
+        return true;
+    }
+    let path = std::path::Path::new(raw);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_) | std::path::Component::RootDir))
+    {
+        return false;
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
+}
+pub(super) fn extension_image_set(raw: &str) -> Option<ImageSet> {
+    if !valid_extension_image(raw) {
+        return None;
+    }
+    let url = if raw.starts_with("https://") {
+        raw.to_owned()
+    } else {
+        let abs = folder().join(raw);
+        format!("stopify-ext-asset:{}", abs.display())
+    };
+    Some(ImageSet {
+        sources: vec![ImageSource {
+            url,
+            width: Some(1280),
+            height: Some(720),
+        }],
+    })
 }
 /// One line without markup, `most` characters long.
 fn plain(text: &str, most: usize) -> String {
@@ -272,7 +367,7 @@ pub struct Extensions {
     last: u64,
     told: Option<Told>,
     menu: Option<Opened>,
-    scanned: Option<Instant>,
+    pub(crate) scanned: Option<Instant>,
     scanning: Option<mpsc::Receiver<(Vec<Found>, Seen)>>,
     seen: Seen,
     http: Option<reqwest::Client>,
@@ -1055,10 +1150,14 @@ impl Desk {
             Call::Open { uri } => match uri.as_str() {
                 "home" => self.go(Route::home()),
                 "settings" => self.go(Route::Settings),
+                "extensions" => self.go(Route::extensions()),
                 "spotify:collection:tracks" => self.go(Route::item(LIKED)),
                 u => match u.strip_prefix("search:") {
                     Some(q) => self.go(Route::Search(q.trim().to_owned())),
-                    None => self.open(ctx, u),
+                    None => match u.strip_prefix("extensions:") {
+                        Some(file) => self.go(Route::extension(file.trim())),
+                        None => self.open(ctx, u),
+                    },
                 },
             },
             Call::GoBack => self.history_back(),
@@ -1166,8 +1265,8 @@ impl Desk {
             Ok(file) => {
                 self.enable_extension(&file, false);
                 self.extensions.scanned = None;
-                self.go(Route::Settings);
-                ctx.toast(Some(Icon::Check), tr("Extension added. Turn it on in Settings."))
+                self.go(Route::extension(&file));
+                ctx.toast(Some(Icon::Check), tr("Extension added. Review and enable it here."))
             }
             Err(_) => ctx.toast(Some(Icon::Warning), tr("Couldn’t add this extension")),
         }
@@ -1186,7 +1285,10 @@ impl Desk {
                 );
                 // Top management toolbar.
                 ui.horizontal(|ui| {
-                    if action(ui, tr("Add extension…"), Icon::Plus, true) {
+                    if action(ui, tr("Open Extensions tab"), Icon::Layers, true) {
+                        this.visit(Route::extensions());
+                    }
+                    if action(ui, tr("Add extension…"), Icon::Plus, false) {
                         this.jobs.pick_extension();
                     }
                     if action(ui, tr("Open folder"), Icon::Folder, false) {
@@ -1330,115 +1432,15 @@ impl Desk {
                         if let Some((run_id, _, _, fields)) = run_info {
                             if !fields.is_empty() {
                                 this.fold_body(ui, |this, ui| {
-                                    for field in fields {
-                                        let key = format!("ext-set-{file}-{}", field.id);
-                                        let old_enabled = std::mem::replace(&mut ui.enabled, !field.disabled);
-                                        match field.kind {
-                                            SettingKind::Section => {
-                                                ui.space(4.);
-                                                let r = row(ui, 24.);
-                                                text(ui, r, &field.label, 14., Weight::Bold, WHITE);
-                                            }
-                                            SettingKind::Info => {
-                                                let msg = field.value.as_str().unwrap_or(&field.label);
-                                                if !field.label.is_empty() && field.value.as_str().is_some_and(|v| !v.is_empty() && v != field.label) {
-                                                    let r = row(ui, 24.);
-                                                    text(ui, sub(r, 0., 0., r.width() * 0.42, 24.), &field.label, 13., Weight::Medium, MUTED);
-                                                    right(ui, sub(r, r.width() * 0.42, 0., r.width() * 0.58, 24.), msg, 13., Weight::Medium, WHITE);
-                                                } else {
-                                                    settings::setting_hint(ui, msg);
-                                                }
-                                            }
-                                            SettingKind::Toggle => {
-                                                let current = field.value.as_bool().unwrap_or(false);
-                                                if this.keyed_switch(ui, &key, &field.label, current) {
-                                                    setting_updates.push((run_id, field.id.clone(), json!(!current)));
-                                                }
-                                            }
-                                            SettingKind::Text | SettingKind::Secret => {
-                                                let b = this.setting_with(ui, &field.label, 240.);
-                                                let mut val = field.value.as_str().unwrap_or_default().to_owned();
-                                                let before = val.clone();
-                                                let mut edit = TextEdit::new(&mut val).width(b.width());
-                                                if !field.placeholder.is_empty() {
-                                                    edit = edit.hint(&field.placeholder);
-                                                }
-                                                if field.kind == SettingKind::Secret {
-                                                    edit = edit.password();
-                                                }
-                                                let r = ui.in_rect(&key, b, |ui| ui.add(edit));
-                                                this.v.editing |= r.focused;
-                                                if val != before {
-                                                    setting_updates.push((run_id, field.id.clone(), json!(val)));
-                                                }
-                                            }
-                                            SettingKind::Select => {
-                                                let b = this.setting_with(ui, &field.label, 220.);
-                                                let labels: Vec<&str> = field.options.iter().map(|o| o.label.as_str()).collect();
-                                                if !labels.is_empty() {
-                                                    let cur_val = field.value.as_str().unwrap_or_default();
-                                                    let mut idx = field.options.iter().position(|o| o.value == cur_val).unwrap_or(0);
-                                                    let picked = ui.in_rect(&key, b, |ui| ComboBox::new(&mut idx, &labels).width(b.width()).show(ui));
-                                                    if picked {
-                                                        if let Some(opt) = field.options.get(idx) {
-                                                            setting_updates.push((run_id, field.id.clone(), json!(opt.value)));
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            SettingKind::Number => {
-                                                let min = field.min.unwrap_or(0.) as f32;
-                                                let max = field.max.unwrap_or(100.).max(min as f64 + 0.001) as f32;
-                                                let step = field.step.unwrap_or(1.).max(0.001) as f32;
-                                                let mut cur = field.value.as_f64().unwrap_or(min as f64) as f32;
-                                                cur = cur.clamp(min, max);
-                                                let b = this.setting_with(ui, &field.label, 240.);
-                                                let track = sub(b, 0., 1., (b.width() - 56.).max(40.), 32.);
-                                                let r = ui.in_rect(&key, track, |ui| {
-                                                    ui.add(Slider::new(&mut cur, min..=max).step(step).width(track.width()).scale(0.72).tint(accent_color()))
-                                                });
-                                                let fmt = if step >= 1. { format!("{cur:.0}") } else { format!("{cur:.2}") };
-                                                right(ui, sub(b, b.width() - 52., 0., 52., 34.), &fmt, 13.5, Weight::Semibold, WHITE);
-                                                if r.changed() {
-                                                    let rounded = ((cur as f64 / step as f64).round() * step as f64 * 10000.).round() / 10000.;
-                                                    setting_updates.push((run_id, field.id.clone(), json!(rounded)));
-                                                }
-                                            }
-                                            SettingKind::Playlist => {
-                                                let b = this.setting_with(ui, &field.label, 240.);
-                                                let cur_uri = field.value.as_str().unwrap_or_default();
-                                                let mut labels: Vec<String> = vec![tr("None (auto-detect)").to_owned()];
-                                                let mut uris: Vec<String> = vec![String::new()];
-                                                for (u, pname) in &user_playlists {
-                                                    labels.push(pname.clone());
-                                                    uris.push(u.clone());
-                                                }
-                                                if !cur_uri.is_empty() && !uris.iter().any(|u| u == cur_uri) {
-                                                    labels.push(cur_uri.to_owned());
-                                                    uris.push(cur_uri.to_owned());
-                                                }
-                                                let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                                                let mut idx = uris.iter().position(|u| u == cur_uri).unwrap_or(0);
-                                                let picked = ui.in_rect(&key, b, |ui| ComboBox::new(&mut idx, &label_refs).width(b.width()).show(ui));
-                                                if picked {
-                                                    if let Some(u) = uris.get(idx) {
-                                                        setting_updates.push((run_id, field.id.clone(), json!(u)));
-                                                    }
-                                                }
-                                            }
-                                            SettingKind::Button => {
-                                                ui.horizontal(|ui| {
-                                                    if action(ui, &field.label, icon_named(&field.icon), false) {
-                                                        setting_actions.push((run_id, field.id.clone()));
-                                                    }
-                                                });
-                                            }
-                                        }
-                                        ui.enabled = old_enabled;
-                                        if !field.description.is_empty() && field.kind != SettingKind::Section {
-                                            settings::setting_hint(ui, &field.description);
-                                        }
-                                    }
+                                    this.render_extension_settings_fields(
+                                        ui,
+                                        &file,
+                                        run_id,
+                                        &fields,
+                                        &user_playlists,
+                                        &mut setting_updates,
+                                        &mut setting_actions,
+                                    );
                                 });
                             }
                         }

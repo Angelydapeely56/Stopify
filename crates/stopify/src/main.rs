@@ -86,6 +86,7 @@ enum Auth {
         end: Instant,
     },
     Ready(AuthSession),
+    Preloaded(Box<session::PreloadedDesk>),
     /// Spotify has ended the login that was used so far.
     Ended,
     Approved(login::StoredSession),
@@ -137,8 +138,10 @@ fn spawn_auth(device: bool, saved: bool) -> (mpsc::Receiver<Auth>, tokio::task::
     let task = tokio::spawn(async move {
         if let Some(session) = (!device && saved).then(AuthSession::saved).flatten() {
             let _ = tx.send(Auth::Ready(session.clone()));
+            tray::wake();
             if session.token().await.is_err_and(|e| stopify_core::auth::login_rejected(&e)) {
                 let _ = tx.send(Auth::Ended);
+                tray::wake();
             }
             return;
         }
@@ -158,6 +161,7 @@ fn spawn_auth(device: bool, saved: bool) -> (mpsc::Receiver<Auth>, tokio::task::
             Stopify::pair(&tx).await
         };
         let _ = tx.send(event);
+        tray::wake();
     });
     (rx, task)
 }
@@ -281,8 +285,17 @@ impl Stopify {
         tray::shutdown();
     }
     fn poll_auth(&mut self) {
+        if self.task.as_ref().is_some_and(tokio::task::JoinHandle::is_finished) {
+            self.task = None;
+        }
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Auth::Preloaded(p) => {
+                    self.desk = Some(Desk::from_preloaded(*p));
+                    self.login_since = None;
+                    self.proxy = None;
+                    self.auth = Auth::Checking;
+                }
                 Auth::Ready(s) => {
                     self.desk = Some(Desk::new(s));
                     self.login_since = None;
@@ -631,7 +644,12 @@ impl App for Stopify {
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);
         self.glow = Some(glow(ctx));
-        if !signed_out().exists() && self.task.is_none() && self.desk.is_none() {
+        self.poll_auth();
+        if let Some(d) = self.desk.as_mut() {
+            // Wake immediately for cached pages/art that finished loading while the window opened.
+            d.jobs.woken.store(false, std::sync::atomic::Ordering::Release);
+            ctx.request_repaint();
+        } else if !signed_out().exists() && self.task.is_none() {
             self.connect(false)
         }
     }
@@ -852,12 +870,7 @@ fn run_app() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let entered = rt.enter();
-    let (auth, rx, task) = if !signed_out().exists() {
-        let (rx, task) = spawn_auth(false, true);
-        (Auth::Checking, rx, Some(task))
-    } else {
-        (Auth::Start(tr("Sign in to listen on this device.")), mpsc::channel().1, None)
-    };
+    tokio::task::spawn_blocking(user_data::remove_old_logs);
     let stored = std::fs::read(user_data::data_dir().join("interface.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
@@ -868,6 +881,62 @@ fn run_app() -> Result<(), String> {
     let initial_size = stored_window
         .map(|b| (b.width.max(MIN_SIZE.0), b.height.max(MIN_SIZE.1)))
         .unwrap_or((1340. * USUAL, 844. * USUAL));
+    let stored_zoom = stored.as_ref().map_or(DEFAULT_ZOOM, Extras::percent);
+    let stored_graphics = stored.as_ref().map_or(Graphics::default(), |e| e.graphics);
+    let stored_reduce = stored.as_ref().is_some_and(|e| e.reduce);
+    let stored_skin = stored.as_ref().and_then(|e| e.skin);
+    let stored_colors = stored.as_ref().map(|e| e.custom_colors).unwrap_or_default();
+    let stored_theme = stored.as_ref().map(|e| e.theme.clone()).unwrap_or_default();
+    // Build Desk (including HTTP client, cached pages, and API fetches) on a background
+    // thread concurrently with Win32 window creation and DX12 GPU/shader initialization.
+    let (auth, rx, task) = if !signed_out().exists() {
+        let (tx, rx) = mpsc::channel();
+        let handle = rt.handle().clone();
+        let task = tokio::spawn(async move {
+            let built = tokio::task::spawn_blocking(move || {
+                let _guard = handle.enter();
+                AuthSession::saved().map(|session| {
+                    let pre = session::PreloadedDesk::build(session.clone(), stored);
+                    (session, Box::new(pre))
+                })
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some((session, pre)) = built {
+                let _ = tx.send(Auth::Preloaded(pre));
+                tray::wake();
+                if session
+                    .token()
+                    .await
+                    .is_err_and(|e| stopify_core::auth::login_rejected(&e))
+                {
+                    let _ = tx.send(Auth::Ended);
+                    tray::wake();
+                }
+                return;
+            }
+            let event = match AuthSession::from_default().await {
+                Ok(s) => Auth::Ready(s),
+                Err(e)
+                    if login::poll_retryable(&e)
+                        && login::load_stored_session().is_some() =>
+                {
+                    Auth::Start(tr("Couldn't reach Spotify. Check your connection."))
+                }
+                Err(_) => Auth::Start(tr("Connect your Spotify account to get started.")),
+            };
+            let _ = tx.send(event);
+            tray::wake();
+        });
+        (Auth::Checking, rx, Some(task))
+    } else {
+        (
+            Auth::Start(tr("Sign in to listen on this device.")),
+            mpsc::channel().1,
+            None,
+        )
+    };
     let app = Stopify {
         #[cfg(windows)]
         start_minimized: startup == autostart::Mode::Minimized,
@@ -883,12 +952,12 @@ fn run_app() -> Result<(), String> {
         proxy: None,
         css: css::CssWatcher::new(css::default_css_path()),
         display: None,
-        stored_zoom: stored.as_ref().map_or(DEFAULT_ZOOM, Extras::percent),
-        stored_graphics: stored.as_ref().map_or(Graphics::default(), |e| e.graphics),
-        stored_reduce: stored.as_ref().is_some_and(|e| e.reduce),
-        stored_skin: stored.as_ref().and_then(|e| e.skin),
-        stored_colors: stored.as_ref().map(|e| e.custom_colors).unwrap_or_default(),
-        stored_theme: stored.as_ref().map(|e| e.theme.clone()).unwrap_or_default(),
+        stored_zoom,
+        stored_graphics,
+        stored_reduce,
+        stored_skin,
+        stored_colors,
+        stored_theme,
         stored_window,
         mini: mini::MiniWindow::default(),
     };
@@ -947,7 +1016,6 @@ fn larger_monitors_get_a_larger_interface() {
 fn main() {
     native::tune_allocator();
     user_data::adopt_old_folder();
-    user_data::remove_old_logs();
     let _ = i18n::init_for_launch();
     if let Err(error) = run_app() {
         report_startup_error(&error);

@@ -849,10 +849,18 @@ impl Renderer {
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             })
         };
-        let shape_mod = module("shape", format!("{common}\n{}", include_str!("shape.wgsl")));
-        let glass_mod = module("glass", format!("{common}\n{}", include_str!("glass.wgsl")));
-        let blur_mod = module("blur", include_str!("blur.wgsl").into());
-        let stats_mod = module("stats", include_str!("stats.wgsl").into());
+        let (shape_mod, glass_mod, blur_mod, stats_mod) = std::thread::scope(|s| {
+            let h_shape = s.spawn(|| module("shape", format!("{common}\n{}", include_str!("shape.wgsl"))));
+            let h_glass = s.spawn(|| module("glass", format!("{common}\n{}", include_str!("glass.wgsl"))));
+            let h_blur = s.spawn(|| module("blur", include_str!("blur.wgsl").into()));
+            let stats_mod = module("stats", include_str!("stats.wgsl").into());
+            (
+                h_shape.join().expect("shape shader"),
+                h_glass.join().expect("glass shader"),
+                h_blur.join().expect("blur shader"),
+                stats_mod,
+            )
+        });
 
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fr = wgpu::ShaderStages::FRAGMENT;
@@ -974,50 +982,71 @@ impl Renderer {
             })
         };
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
-        let shape_pipe = pipe(
-            "shape",
-            &pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]),
-            &shape_mod,
-            ("vs", "fs"),
-            TriangleStrip,
-            SCENE_FORMAT,
-            Some(premultiplied),
-            &[],
-        );
+        let shape_pl = pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]);
         let glass_pl = pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout)]);
-        let glass_pipe = pipe(
-            "glass",
-            &glass_pl,
-            &glass_mod,
-            ("vs", "fs"),
-            TriangleStrip,
-            SCENE_FORMAT,
-            Some(premultiplied),
-            &[],
-        );
-        let half_pipe = pipe(
-            "glass half",
-            &glass_pl,
-            &glass_mod,
-            ("vs_half", "fs_half"),
-            TriangleStrip,
-            HALF_FORMAT,
-            None,
-            &[],
-        );
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
-        let blur_pipe =
-            pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
-        let present_pipe =
-            pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
-        let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("stats"),
-            layout: Some(&pipe_layout(&[Some(&stats_layout)])),
-            module: &stats_mod,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let stats_pl = pipe_layout(&[Some(&stats_layout)]);
+        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe) =
+            std::thread::scope(|s| {
+                let h_shape = s.spawn(|| {
+                    pipe(
+                        "shape",
+                        &shape_pl,
+                        &shape_mod,
+                        ("vs", "fs"),
+                        TriangleStrip,
+                        SCENE_FORMAT,
+                        Some(premultiplied),
+                        &[],
+                    )
+                });
+                let h_glass = s.spawn(|| {
+                    pipe(
+                        "glass",
+                        &glass_pl,
+                        &glass_mod,
+                        ("vs", "fs"),
+                        TriangleStrip,
+                        SCENE_FORMAT,
+                        Some(premultiplied),
+                        &[],
+                    )
+                });
+                let h_half = s.spawn(|| {
+                    pipe(
+                        "glass half",
+                        &glass_pl,
+                        &glass_mod,
+                        ("vs_half", "fs_half"),
+                        TriangleStrip,
+                        HALF_FORMAT,
+                        None,
+                        &[],
+                    )
+                });
+                let h_blur = s.spawn(|| {
+                    pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[])
+                });
+                let h_present = s.spawn(|| {
+                    pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[])
+                });
+                let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("stats"),
+                    layout: Some(&stats_pl),
+                    module: &stats_mod,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+                (
+                    h_shape.join().expect("shape pipeline"),
+                    h_glass.join().expect("glass pipeline"),
+                    h_half.join().expect("half pipeline"),
+                    h_blur.join().expect("blur pipeline"),
+                    h_present.join().expect("present pipeline"),
+                    stats_pipe,
+                )
+            });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear"),

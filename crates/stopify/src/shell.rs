@@ -324,9 +324,20 @@ impl Desk {
         if css::spotify() {
             let all = ctx.screen;
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
+            if let Some(bg) = self.extra.custom_background.clone() {
+                self.art.custom_wallpaper(ctx, &self.jobs, &bg, self.extra.custom_background_dim);
+            }
             self.spotify_layout(ctx)
         } else {
-            if self.extra.theme == "custom" && self.extra.graphics == Graphics::Off {
+            if let Some(bg) = self.extra.custom_background.clone() {
+                let all = ctx.screen;
+                ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::hex(0x141419)));
+                if !self.art.custom_wallpaper(ctx, &self.jobs, &bg, self.extra.custom_background_dim)
+                    && self.extra.graphics != Graphics::Off
+                {
+                    self.backdrop(ctx, g);
+                }
+            } else if self.extra.theme == "custom" && self.extra.graphics == Graphics::Off {
                 let all = ctx.screen;
                 let theme = css::active();
                 ctx.background().gradient(all, 0., theme.bg_top.unwrap_or(Color::BLACK), theme.bg_bottom.unwrap_or(Color::BLACK), vec2(0.25, 1.));
@@ -705,7 +716,7 @@ impl Desk {
                 if old_a > 0.001 {
                     if let Some(old_route) = self.v.prev_route.clone() {
                         let old_page = self.v.prev_page.clone();
-                        if old_page.is_some() || old_route == Route::Settings {
+                        if old_page.is_some() || matches!(old_route, Route::Settings | Route::Extensions(_)) {
                             let base_opacity = (1. - t) * chrome;
                             ui.add_enabled(false, |ui| {
                                 ui.opacity = (base_opacity * old_a).clamp(0., 1.);

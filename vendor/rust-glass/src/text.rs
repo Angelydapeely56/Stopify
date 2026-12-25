@@ -298,6 +298,8 @@ pub struct TextEngine {
     /// shows from the last frame is no longer valid.
     pub(crate) atlas_reset: bool,
     grown: bool,
+    pending_system: Option<std::sync::mpsc::Receiver<(fontdb::Database, String, String)>>,
+    added_fonts: Vec<Vec<u8>>,
 }
 
 impl Default for TextEngine {
@@ -312,8 +314,7 @@ impl TextEngine {
         self.atlas_reset || !self.uploads.is_empty()
     }
 
-    /// Loads the system fonts and picks the interface font of the platform.
-    pub fn new() -> Self {
+    fn load_system_db() -> (fontdb::Database, String, String) {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
         let has =
@@ -341,8 +342,17 @@ impl TextEngine {
             &["SF Mono", "Cascadia Mono", "Consolas", "JetBrains Mono", "Menlo", "DejaVu Sans Mono"],
         )
         .unwrap_or_else(|| "monospace".into());
-        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
-        let buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
+        (db, sans, mono)
+    }
+
+    fn from_parts(
+        db: fontdb::Database,
+        sans: String,
+        mono: String,
+        pending_system: Option<std::sync::mpsc::Receiver<(fontdb::Database, String, String)>>,
+    ) -> Self {
+        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let buffer = Buffer::new_empty(Metrics::new(16.0, 20.0));
         Self {
             fonts,
             swash: SwashCache::new(),
@@ -363,7 +373,60 @@ impl TextEngine {
             atlas_size: ATLAS_SIZE,
             atlas_reset: false,
             grown: false,
+            pending_system,
+            added_fonts: Vec::new(),
         }
+    }
+
+    /// Loads the system fonts and picks the interface font of the platform.
+    pub fn new() -> Self {
+        let (db, sans, mono) = Self::load_system_db();
+        Self::from_parts(db, sans, mono, None)
+    }
+
+    /// Starts immediately without blocking on scanning system fonts; loads them
+    /// on a background thread and calls `on_ready` when fallback fonts arrive.
+    pub(crate) fn new_deferred(on_ready: impl FnOnce() + Send + 'static) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let loaded = Self::load_system_db();
+            if tx.send(loaded).is_ok() {
+                on_ready();
+            }
+        });
+        Self::from_parts(fontdb::Database::new(), "sans-serif".into(), "monospace".into(), Some(rx))
+    }
+
+    fn apply_system_fonts(&mut self, mut db: fontdb::Database, sans: String, mono: String) {
+        self.pending_system = None;
+        for bytes in std::mem::take(&mut self.added_fonts) {
+            db.load_font_data(bytes);
+        }
+        if self.sans == "sans-serif" {
+            self.sans = sans.clone();
+        }
+        if self.title == "sans-serif" {
+            self.title = sans;
+        }
+        if self.mono == "monospace" {
+            self.mono = mono;
+        }
+        let locale = self.fonts.locale().to_owned();
+        self.fonts = FontSystem::new_with_locale_and_db(locale, db);
+        self.layouts.clear();
+    }
+
+    /// Integrates background-loaded system fonts once ready. Returns `true` if layouts were invalidated.
+    pub(crate) fn poll_system_fonts(&mut self) -> bool {
+        let arrived = match &self.pending_system {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        let Some((db, sans, mono)) = arrived else {
+            return false;
+        };
+        self.apply_system_fonts(db, sans, mono);
+        true
     }
 
     /// Sets the language of the text, like `ja` or `zh-CN`. Chinese and Japanese share characters
@@ -379,6 +442,9 @@ impl TextEngine {
 
     /// Adds a font file. Its family becomes available by name.
     pub fn add_font(&mut self, bytes: Vec<u8>) {
+        if self.pending_system.is_some() {
+            self.added_fonts.push(bytes.clone());
+        }
         self.fonts.db_mut().load_font_data(bytes);
         self.layouts.clear();
     }
@@ -424,6 +490,13 @@ impl TextEngine {
 
     /// Lays out `text` in `style`. Results are cached.
     pub fn layout(&mut self, text: &str, style: &TextStyle) -> Rc<TextLayout> {
+        if self.fonts.db().is_empty() {
+            if let Some(rx) = self.pending_system.take() {
+                if let Ok((db, sans, mono)) = rx.recv() {
+                    self.apply_system_fonts(db, sans, mono);
+                }
+            }
+        }
         let st = style;
         let mut h = std::hash::DefaultHasher::new();
         text.hash(&mut h);
@@ -745,5 +818,12 @@ mod tests {
         let a = t.layout("same", &TextStyle::new(14.0));
         let b = t.layout("same", &TextStyle::new(14.0));
         assert!(Rc::ptr_eq(&a, &b));
+    }
+
+    #[test]
+    fn deferred_text_engine_does_not_panic_on_empty_db() {
+        let mut t = TextEngine::new_deferred(|| {});
+        let l = t.layout("Hello", &TextStyle::new(15.0));
+        assert!(l.size.x > 0.0 && l.size.y > 0.0);
     }
 }

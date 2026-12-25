@@ -393,13 +393,18 @@ struct Host<A: App> {
 pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     let start = Instant::now();
     let el = EventLoop::<HostEvent>::with_user_event().build().map_err(|e| e.to_string())?;
+    let proxy = el.create_proxy();
+    let wake_proxy = proxy.clone();
+    let ctx = Context::new_with_text(crate::text::TextEngine::new_deferred(move || {
+        let _ = wake_proxy.send_event(HostEvent::Wake);
+    }));
     let mut host = Host {
         app,
-        ctx: Context::new(),
+        ctx,
         options,
         live: None,
         parked: None,
-        proxy: el.create_proxy(),
+        proxy,
         events: Vec::new(),
         start,
         last: Instant::now(),
@@ -634,6 +639,9 @@ impl<A: App> Host<A> {
             && let Some(p) = self.ctx.input.pointer
         {
             events.insert(0, Event::PointerMoved(p * (old / ppp)));
+        }
+        if self.ctx.text.poll_system_fonts() {
+            self.present = true;
         }
         let time = (now - self.start).as_secs_f64();
         run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
@@ -933,7 +941,6 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         }
         match self.create(el) {
             Ok(l) => {
-                self.clipboard = Clipboard::new(el);
                 self.app.host_window(l.window.clone());
                 self.live = Some(l);
                 self.app.setup(&mut self.ctx);

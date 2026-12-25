@@ -1,5 +1,9 @@
 // @name Colors from the cover
 // @description Buttons and highlights take on the color of the cover that is playing.
+// @about Dynamically adapts Stopify's accent color to match the artwork of the currently playing track, automatically brightening dark album covers so controls stay legible on dark surfaces.
+// @icon Sparkles
+// @category Appearance, Theme
+// @example Live accent sync: Play tracks from different albums and watch play buttons, active icons, and progress highlights shift to match each cover.
 // @version 1.0
 // @author Stopify
 

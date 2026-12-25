@@ -7,6 +7,11 @@ your changes.
 ```js
 // @name Skip short songs
 // @description Goes on when a song is shorter than a minute.
+// @about Watches track changes and automatically skips short intros, skits, or interludes under 60 seconds.
+// @icon SkipForward
+// @category Playback, Filter
+// @example Automatic skipping: Enable the extension and play any album with short skits.
+// @image preview.png
 // @version 1.0
 // @author You
 
@@ -14,6 +19,8 @@ Spicetify.Player.addEventListener("songchange", () => {
     if (Spicetify.Player.getDuration() < 60_000) Spicetify.Player.next();
 });
 ```
+
+Optional header comments shown in the **Extensions** tab: `@about` (full multi-paragraph description, may be repeated), `@icon` (icon name), `@category` / `@tags` (comma-separated badges), `@image` / `@screenshot` (public `https://` image URL or filename in the extensions folder), `@example` / `@usage` (one or more usage examples, formatted as `Title: details` or plain text), and `@homepage` (`https://` URL).
 
 What `console.log` prints and every error lands in `../extension-data/<file>.log` (you can also
 open it directly from **Settings → Extensions → View log**). What an extension stores is next to it.

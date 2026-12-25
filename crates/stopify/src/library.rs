@@ -233,18 +233,33 @@ impl Desk {
         let w = a.width() - 32.;
         self.history_buttons(ui, sub(a, 8., 12., 68., 36.));
         let dj = self.dj_access == Some(true);
-        self.dj_button(sub(a, a.width() - 90., 13., 34., 34.));
-        if self.can_mini_player()
-            && icon(
+        let mut rx = a.width() - 90.;
+        self.dj_button(sub(a, rx, 13., 34., 34.));
+        if dj {
+            rx -= 34.;
+        }
+        if self.can_mini_player() {
+            if icon(
                 ui,
                 "mini",
-                sub(a, a.width() - if dj { 124. } else { 90. }, 13., 34., 34.),
+                sub(a, rx, 13., 34., 34.),
                 Icon::ArrowsIn,
                 tr("Mini player"),
                 false,
-            )
-        {
-            self.v.mini_requested = true;
+            ) {
+                self.v.mini_requested = true;
+            }
+            rx -= 34.;
+        }
+        if icon(
+            ui,
+            "extensions-tab",
+            sub(a, rx, 13., 34., 34.),
+            Icon::Layers,
+            tr("Extensions"),
+            matches!(self.route, Route::Extensions(_)),
+        ) {
+            self.visit(Route::extensions());
         }
         self.me(ui, sub(a, a.width() - 46., 15., 30., 30.));
         let b = sub(a, 16., 60., w, 48.);
@@ -616,7 +631,8 @@ impl Desk {
     pub fn rail(&mut self, ui: &mut Ui, history: bool) {
         let a = ui.available();
         let all = (Icon::Library, "Library", Route::library(), matches!(self.route, Route::Library(_)));
-        let places = self.places().into_iter().chain([all]);
+        let ext = (Icon::Layers, "Extensions", Route::extensions(), matches!(self.route, Route::Extensions(_)));
+        let places = self.places().into_iter().chain([all, ext]);
         let mut y = 16.;
         self.me(ui, sub(a, a.width() * 0.5 - 15., y, 30., 30.));
         if history {
@@ -638,7 +654,7 @@ impl Desk {
                 self.visit(route)
             }
         }
-        y += 144.;
+        y += 180.;
         self.dj_button(sub(a, a.width() * 0.5 - 17., y + 2., 34., 34.));
         if self.dj_access == Some(true) {
             y += 40.
