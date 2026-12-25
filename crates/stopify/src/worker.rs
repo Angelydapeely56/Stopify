@@ -238,6 +238,11 @@ impl Jobs {
                 Page::User(profile)
             }
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
+            Route::Releases => {
+                let since = session::iso(session::now_ms().saturating_sub(90 * 86_400_000));
+                let cards = stopify_core::releases::load_new_releases(&pf, user, &since).await?;
+                Page::Cards(CardPage { title: "New releases".into(), subtitle: String::new(), cards })
+            }
             Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
             Route::Files => Page::Files(
                 tokio::task::spawn_blocking(local_files::all_tracks)

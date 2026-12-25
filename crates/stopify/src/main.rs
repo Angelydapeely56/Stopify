@@ -38,6 +38,7 @@ mod library;
 mod menus;
 mod native;
 mod offline;
+mod own_sections;
 mod pages;
 mod playback;
 mod proxy;

@@ -1033,6 +1033,9 @@ impl Desk {
             return;
         }
         ui.space(16.);
+        if id.is_empty() {
+            self.releases_seen();
+        }
         if id.is_empty() && !self.favorite_artists().is_empty() {
             let favorites = self.favorite_artists().to_vec();
             self.shelf_strip(ui, tr("Favorite artists"), &favorites);
@@ -1658,6 +1661,12 @@ impl Desk {
             }
             let (size, weight, small) = if flat { (14.5, Weight::Regular, 12.5) } else { (14.5, Weight::Semibold, 13.) };
             d.cover(ui, art.shrink(down * 2.), &c.art, c.round, fallback(c));
+            if d.v.own.is_fresh(&c.uri) {
+                let label = tr("New");
+                let badge = sub(art, 8., 8., ui.ctx.measure(label, 11.5, Weight::Bold).x + 16., 21.);
+                ui.painter().fill(badge, Corner::Capsule, accent_color());
+                center(ui, badge, label, 11.5, Weight::Bold, Color::BLACK);
+            }
             let on = d.audio.is_context_active(&c.uri);
             text(ui, sub(b, 1., w + 7., w - 2., 21.), item_title(&c.uri, &c.title), size, weight, if on { accent_color() } else { WHITE });
             text(ui, sub(b, 1., w + 27., w - 2., 19.), &i18n::subtitle(&strip_html(&c.subtitle)), small, Weight::Regular, MUTED);
@@ -1731,7 +1740,7 @@ impl Desk {
     fn cards_page(&mut self, ui: &mut Ui, p: &CardPage) {
         ui.spacing = 0.;
         let title = row(ui, 36.);
-        text(ui, title, &p.title, section_size(), Weight::Bold, WHITE);
+        text(ui, title, tr(&p.title), section_size(), Weight::Bold, WHITE);
         if !p.subtitle.is_empty() {
             let sub = row(ui, 22.);
             text(ui, sub, &p.subtitle, 12.5, Weight::Regular, MUTED);

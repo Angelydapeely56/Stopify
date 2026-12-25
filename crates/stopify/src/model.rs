@@ -11,6 +11,8 @@ pub enum Route {
     Library(String),
     Item(String, u64),
     Recents(u64),
+    /// Loaded for the home page, which shows them in a section.
+    Releases,
     Files,
     Listening,
     Settings,
@@ -650,6 +652,9 @@ pub struct Extras {
     pub home_order: Vec<String>,
     pub home_hidden: Vec<(String, String)>,
     pub home_hidden_groups: Vec<String>,
+    /// The new releases that Home has shown already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_releases: Option<Vec<String>>,
     /// The player bar reaches over the whole window.
     pub wide_bar: bool,
     pub no_normalize: bool,
@@ -890,6 +895,7 @@ pub struct View {
     pub membership: HashMap<String, bool>,
     pub revision: u64,
     pub radio_seq: u64,
+    pub own: own_sections::OwnSections,
     pub remote_ab: connect::RemoteAbRepeat,
     pub mini_requested: bool,
     pub mini_artwork: mini::MiniArtwork,

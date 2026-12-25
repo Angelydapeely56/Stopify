@@ -349,6 +349,7 @@ fn build(r: &Route) -> Option<Page> {
         Route::Item(u, _) => item(u),
         Route::Cards(_) => None,
         Route::Recents(_) => Some(recents()),
+        Route::Releases => Some(Page::Cards(CardPage { title: "New releases".into(), subtitle: String::new(), cards: ALBUMS.iter().take(6).map(album_card).collect() })),
         Route::Profile | Route::Settings => Some(Page::Profile(actions::UserProfile { uri: "spotify:user:mira".into(), username: "mira".into(), display_name: "Mira".into(), avatar: art("avatar"), ..Default::default() })),
         Route::Lyrics(u) => Some(words(u)),
         Route::User(u) => Some(Page::User(UserProfileView {

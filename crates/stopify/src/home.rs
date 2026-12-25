@@ -3,7 +3,7 @@ use super::*;
 
 /// The shortcuts at the top have no title of their own.
 fn title(s: &HomeSection, grid: bool) -> &str {
-    if grid { tr("Quick access") } else { &s.title }
+    tr(if grid { "Quick access" } else { &s.title })
 }
 fn key(s: &HomeSection) -> &str {
     if s.uri.is_empty() { &s.title } else { &s.uri }

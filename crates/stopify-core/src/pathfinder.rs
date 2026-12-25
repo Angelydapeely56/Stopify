@@ -150,6 +150,19 @@ impl Pathfinder {
         .await
     }
 
+    /// What the followed artists have released, the newest first.
+    pub async fn whats_new(&self, limit: u64) -> Result<Value, SpotifyError> {
+        let variables = json!({
+            "offset": 0,
+            "limit": limit,
+            "onlyUnPlayedItems": false,
+            "includedContentTypes": ["ALBUM"]
+        });
+        let v = self.persisted("queryWhatsNewFeed", variables).await?;
+        ensure_no_errors(&v)?;
+        Ok(v)
+    }
+
     /// `[verified]` queryArtistOverview query.
     pub async fn artist_overview(&self, uri: &str) -> Result<Value, SpotifyError> {
         self.persisted(
