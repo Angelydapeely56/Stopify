@@ -407,6 +407,11 @@ pub struct Shown {
     pub place: Place,
 }
 impl Extensions {
+    #[cfg(all(test, feature = "lab"))]
+    pub(crate) fn error(&self, file: &str) -> Option<&str> {
+        self.runs.iter().find(|r| r.file == file)?.error.as_deref()
+    }
+
     fn run(&mut self, id: u64) -> Option<&mut Run> {
         self.runs.iter_mut().find(|r| r.id == id)
     }
