@@ -696,10 +696,22 @@ impl Desk {
     fn about_settings(&mut self, ui: &mut Ui) {
         self.settings_group(ui, tr("About Stopify"));
         let about = tf(
-            "Stopify {version} is independent of Spotify AB.",
+            "Stopify {version} is an unofficial Spotify client. Stopify is not affiliated with, endorsed by, or sponsored by Spotify AB.",
             &[("version", updater::CURRENT_VERSION)],
         );
         para(ui, &about);
+        if self.fold(ui, "legal", tr("Legal notices and licenses"), "") {
+            para(ui, tr("Spotify and the Spotify logo are trademarks of Spotify or its licensors. Music, artwork, lyrics and other content belong to their respective rights holders."));
+            para(ui, tr("Spotify’s terms apply when you use its service. For information about how Spotify handles your data, see its privacy policy."));
+            ui.hyperlink(tr("Spotify Terms of Use"), "https://www.spotify.com/legal/end-user-agreement/");
+            ui.hyperlink(tr("Spotify Privacy Policy"), "https://www.spotify.com/legal/privacy-policy/");
+            para(ui, tr("Stopify is based on Rustify. The app’s source code is available under the MIT License and comes without warranty. Some bundled resources have separate terms."));
+            ui.hyperlink(tr("PlayPlay resource credits"), "https://github.com/Angelydapeely56/rustify-custom/blob/main/crates/stopify-core/src/playplay/data/NOTICE.md");
+            ui.hyperlink(tr("Lyrics dictionary licenses"), "https://github.com/Angelydapeely56/rustify-custom/blob/main/crates/stopify-core/src/readings/data/NOTICE.md");
+            for paragraph in include_str!("../../../LICENSE").replace("\r\n", "\n").trim().split("\n\n") {
+                para(ui, paragraph);
+            }
+        }
         let u = row(ui, 42.);
         text(ui, sub(u, 0., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
         if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), tr("Copy debug info"), Some(Icon::Copy), false) {

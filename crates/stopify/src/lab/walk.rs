@@ -2493,3 +2493,27 @@ async fn theme_editor_and_updates() {
         assert!(!w.desk().updater.visible());
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs STOPIFY_FIXTURE and a GPU"]
+async fn about_legal_notices() {
+    for (skin, tag, size) in [(Skin::Glass, "glass", NORMAL), (Skin::Spotify, "flat", SMALL)] {
+        let mut w = Walk::new(size).await;
+        w.desk().extra.skin = Some(skin);
+        w.desk().look = Look::of(skin);
+        w.go(Route::Settings).await;
+        let label = "Legal notices and licenses";
+        w.scroll_to(label, 245.).await;
+        w.save(&format!("about-{tag}"));
+        w.click(label);
+        w.wait().await;
+        assert!(w.desk().extra.open_settings.contains("legal"));
+        assert!(w.node_anywhere("Spotify Terms of Use").is_some());
+        assert!(w.node_anywhere("Spotify Privacy Policy").is_some());
+        w.save(&format!("legal-{tag}"));
+        w.click(label);
+        w.wait().await;
+        assert!(!w.desk().extra.open_settings.contains("legal"));
+        assert!(w.node_anywhere("Check for updates").is_some());
+    }
+}

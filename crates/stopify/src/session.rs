@@ -500,7 +500,7 @@ impl Desk {
         if self.extra.open_pane != Pane::None {
             self.flip(self.extra.open_pane);
         }
-        for key in ["keyboard", "equalizer", "home"] {
+        for key in ["keyboard", "equalizer", "home", "legal"] {
             if self.extra.open_settings.contains(key) {
                 self.v.unfolded.insert(key);
             }
