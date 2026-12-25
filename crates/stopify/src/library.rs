@@ -1092,9 +1092,11 @@ impl Desk {
         let a = row(ui, (l.size.y + 24.).max(48.).round());
         let mut p = ui.painter();
         let theme = css::active();
-        let bg = theme.surface_bg.unwrap_or_else(|| Color::white(0.044));
+        let bg = theme.surface_bg.unwrap_or_else(|| Color::white(0.052));
+        let border = theme.surface_border.unwrap_or_else(|| Color::white(0.07));
         let fg = theme.text.unwrap_or(WHITE);
-        p.fill(a, 13., bg.fade(theme.surface_opacity.unwrap_or(1.0)));
+        p.fill(a, 12., bg.fade(theme.surface_opacity.unwrap_or(1.0)));
+        p.stroke(a, 12., 1., border);
         p.text(vec2(a.left() + 15., (a.center().y - l.size.y * 0.5).round()), &l, fg);
         self.v.settings_find.mark(ui, a, label);
         sub(a, w - size - 14., (a.height() * 0.5 - 17.).round(), size, 34.)

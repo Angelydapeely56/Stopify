@@ -87,143 +87,155 @@ impl Extras {
 
 impl Desk {
     pub fn home_settings(&mut self, ui: &mut Ui) {
-        self.settings_group(ui, tr("Home page"));
-        let hidden_total = self.extra.home_hidden_groups.len()
-            + self
-                .extra
-                .home_hidden
-                .iter()
-                .filter(|(_, name)| section_group(name).is_none())
-                .count();
-        let state = if hidden_total == 0 {
-            tr("All shown").to_string()
-        } else {
-            format!("{hidden_total} {}", tr("hidden"))
-        };
-        if !self.fold(ui, "home", tr("Sections on the home page"), &state) {
-            return;
-        }
-        let route = Route::home();
-        self.ensure(&route);
-        let Some(page) = self.pages.get(&route).cloned() else {
-            spinner_row(ui);
-            return;
-        };
-        let Page::Home(h) = page.as_ref() else { return };
-        para(ui, tr("Hide whole recommendation categories at once, or reorder and toggle individual sections below."));
-
-        let mut group_counts: HashMap<&'static str, usize> = HashMap::new();
-        for s in &h.sections {
-            if let Some(g) = section_group(&s.title) {
-                *group_counts.entry(g.key).or_insert(0) += 1;
-            }
-        }
-        const ALWAYS_SHOWN_GROUPS: [&str; 4] = ["for-fans-of", "more-like", "made-for", "because-you-listen"];
-        let visible_groups: Vec<&'static HomeGroup> = HOME_GROUPS
-            .iter()
-            .filter(|g| {
-                group_counts.get(g.key).copied().unwrap_or(0) > 0
-                    || self.extra.home_hides_group(g.key)
-                    || ALWAYS_SHOWN_GROUPS.contains(&g.key)
-            })
-            .collect();
-        if !visible_groups.is_empty() {
-            let hdr = row(ui, 26.);
-            text(ui, hdr, tr("Categories"), 12.5, Weight::Semibold, MUTED);
-            for g in visible_groups {
-                let count = group_counts.get(g.key).copied().unwrap_or(0);
-                let label = if count > 0 {
-                    format!("{} ({count})", tr(g.label))
+        self.settings_card(
+            ui,
+            "home",
+            tr("Home page"),
+            tr("Choose which categories and sections appear on Home"),
+            |this, ui| {
+                let hidden_total = this.extra.home_hidden_groups.len()
+                    + this
+                        .extra
+                        .home_hidden
+                        .iter()
+                        .filter(|(_, name)| section_group(name).is_none())
+                        .count();
+                let state = if hidden_total == 0 {
+                    tr("All shown").to_string()
                 } else {
-                    tr(g.label).to_string()
+                    format!("{hidden_total} {}", tr("hidden"))
                 };
-                let shown = !self.extra.home_hides_group(g.key);
-                let b = self.setting_with(ui, &label, 52.);
-                let mut on = shown;
-                let r = ui.in_rect(("home-group", g.key), sub(b, 0., 3., 52., 32.), |ui| {
-                    ui.add(Toggle::new(&mut on).scale(0.86).tint(accent_color()))
-                });
-                ui.ctx.access_label(r.id, &label);
-                if r.changed() {
-                    if on {
-                        self.extra.home_hidden_groups.retain(|k| k != g.key);
-                        self.extra
-                            .home_hidden
-                            .retain(|(_, name)| section_group(name).map(|x| x.key) != Some(g.key));
-                    } else if !self.extra.home_hides_group(g.key) {
-                        self.extra.home_hidden_groups.push(g.key.to_string());
-                    }
-                    self.save();
+                if !this.fold(ui, "home", tr("Sections on the home page"), &state) {
+                    return;
                 }
-            }
-            ui.space(8.);
-        }
+                this.fold_body(ui, |this, ui| {
+                    let route = Route::home();
+                    this.ensure(&route);
+                    let Some(page) = this.pages.get(&route).cloned() else {
+                        spinner_row(ui);
+                        return;
+                    };
+                    let Page::Home(h) = page.as_ref() else { return };
+                    settings::setting_hint(
+                        ui,
+                        tr("Hide whole recommendation categories at once, or reorder and toggle individual sections below."),
+                    );
 
-        // Collapse dynamic artist-specific shelves into Categories above and deduplicate titles.
-        let mut seen_titles: HashSet<String> = HashSet::new();
-        let mut rows: Vec<(String, String)> = Vec::new();
-        for (s, grid) in arrange(&h.sections, &self.extra.home_order) {
-            let name = title(s, grid);
-            if section_group(name).is_some() {
-                continue;
-            }
-            let norm = name.trim().to_lowercase();
-            if !seen_titles.insert(norm) {
-                continue;
-            }
-            rows.push((key(s).into(), name.into()));
-        }
-        for gone in &self.extra.home_hidden {
-            if section_group(&gone.1).is_some() {
-                continue;
-            }
-            let norm = gone.1.trim().to_lowercase();
-            if !rows.iter().any(|r| r.0 == gone.0) && seen_titles.insert(norm) {
-                rows.push(gone.clone())
-            }
-        }
-        if !rows.is_empty() {
-            let hdr = row(ui, 26.);
-            text(ui, hdr, tr("Individual sections"), 12.5, Weight::Semibold, MUTED);
-        }
-        let mut to = None;
-        for (n, (key, name)) in rows.iter().enumerate() {
-            let shown = !self.extra.home_hides(key);
-            let b = self.setting_with(ui, name, 136.);
-            for (up, x, i, label) in [(true, 0., Icon::ArrowUp, tr("Move up")), (false, 38., Icon::ArrowDown, tr("Move down"))] {
-                let other = if up { n.checked_sub(1) } else { Some(n + 1).filter(|m| *m < rows.len()) };
-                let pressed = ui.add_enabled(other.is_some(), |ui| icon(ui, ("home-move", key, up), sub(b, x, 0., 34., 34.), i, &format!("{label}: {name}"), false));
-                if let Some(other) = other.filter(|_| pressed) {
-                    to = Some((n, other))
-                }
-            }
-            let mut on = shown;
-            let r = ui.in_rect(("home-shown", key), sub(b, 84., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut on).scale(0.86).tint(accent_color())));
-            ui.ctx.access_label(r.id, name);
-            if r.changed() {
-                if on {
-                    self.extra.home_hidden.retain(|(k, _)| k != key)
-                } else {
-                    self.extra.home_hidden.push((key.clone(), name.clone()))
-                }
-                self.save()
-            }
-        }
-        if let Some((a, b)) = to {
-            rows.swap(a, b);
-            self.extra.home_order = rows.into_iter().map(|r| r.0).collect();
-            self.save()
-        }
-        if !(self.extra.home_order.is_empty()
-            && self.extra.home_hidden.is_empty()
-            && self.extra.home_hidden_groups.is_empty())
-            && action(ui, tr("Reset"), Icon::Repeat, false)
-        {
-            self.extra.home_order.clear();
-            self.extra.home_hidden.clear();
-            self.extra.home_hidden_groups.clear();
-            self.save()
-        }
+                    let mut group_counts: HashMap<&'static str, usize> = HashMap::new();
+                    for s in &h.sections {
+                        if let Some(g) = section_group(&s.title) {
+                            *group_counts.entry(g.key).or_insert(0) += 1;
+                        }
+                    }
+                    const ALWAYS_SHOWN_GROUPS: [&str; 4] = ["for-fans-of", "more-like", "made-for", "because-you-listen"];
+                    let visible_groups: Vec<&'static HomeGroup> = HOME_GROUPS
+                        .iter()
+                        .filter(|g| {
+                            group_counts.get(g.key).copied().unwrap_or(0) > 0
+                                || this.extra.home_hides_group(g.key)
+                                || ALWAYS_SHOWN_GROUPS.contains(&g.key)
+                        })
+                        .collect();
+                    if !visible_groups.is_empty() {
+                        let hdr = row(ui, 24.);
+                        text(ui, hdr, tr("Categories"), 12., Weight::Bold, accent_color().lerp(WHITE, 0.45));
+                        for g in visible_groups {
+                            let count = group_counts.get(g.key).copied().unwrap_or(0);
+                            let label = if count > 0 {
+                                format!("{} ({count})", tr(g.label))
+                            } else {
+                                tr(g.label).to_string()
+                            };
+                            let shown = !this.extra.home_hides_group(g.key);
+                            let b = this.setting_with(ui, &label, 52.);
+                            let mut on = shown;
+                            let r = ui.in_rect(("home-group", g.key), sub(b, 0., 3., 52., 32.), |ui| {
+                                ui.add(Toggle::new(&mut on).scale(0.86).tint(accent_color()))
+                            });
+                            ui.ctx.access_label(r.id, &label);
+                            if r.changed() {
+                                if on {
+                                    this.extra.home_hidden_groups.retain(|k| k != g.key);
+                                    this.extra
+                                        .home_hidden
+                                        .retain(|(_, name)| section_group(name).map(|x| x.key) != Some(g.key));
+                                } else if !this.extra.home_hides_group(g.key) {
+                                    this.extra.home_hidden_groups.push(g.key.to_string());
+                                }
+                                this.save();
+                            }
+                        }
+                        ui.space(6.);
+                    }
+
+                    // Collapse dynamic artist-specific shelves into Categories above and deduplicate titles.
+                    let mut seen_titles: HashSet<String> = HashSet::new();
+                    let mut rows: Vec<(String, String)> = Vec::new();
+                    for (s, grid) in arrange(&h.sections, &this.extra.home_order) {
+                        let name = title(s, grid);
+                        if section_group(name).is_some() {
+                            continue;
+                        }
+                        let norm = name.trim().to_lowercase();
+                        if !seen_titles.insert(norm) {
+                            continue;
+                        }
+                        rows.push((key(s).into(), name.into()));
+                    }
+                    for gone in &this.extra.home_hidden {
+                        if section_group(&gone.1).is_some() {
+                            continue;
+                        }
+                        let norm = gone.1.trim().to_lowercase();
+                        if !rows.iter().any(|r| r.0 == gone.0) && seen_titles.insert(norm) {
+                            rows.push(gone.clone())
+                        }
+                    }
+                    if !rows.is_empty() {
+                        let hdr = row(ui, 24.);
+                        text(ui, hdr, tr("Individual sections"), 12., Weight::Bold, accent_color().lerp(WHITE, 0.45));
+                    }
+                    let mut to = None;
+                    for (n, (key, name)) in rows.iter().enumerate() {
+                        let shown = !this.extra.home_hides(key);
+                        let b = this.setting_with(ui, name, 136.);
+                        for (up, x, i, label) in [(true, 0., Icon::ArrowUp, tr("Move up")), (false, 38., Icon::ArrowDown, tr("Move down"))] {
+                            let other = if up { n.checked_sub(1) } else { Some(n + 1).filter(|m| *m < rows.len()) };
+                            let pressed = ui.add_enabled(other.is_some(), |ui| icon(ui, ("home-move", key, up), sub(b, x, 0., 34., 34.), i, &format!("{label}: {name}"), false));
+                            if let Some(other) = other.filter(|_| pressed) {
+                                to = Some((n, other))
+                            }
+                        }
+                        let mut on = shown;
+                        let r = ui.in_rect(("home-shown", key), sub(b, 84., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut on).scale(0.86).tint(accent_color())));
+                        ui.ctx.access_label(r.id, name);
+                        if r.changed() {
+                            if on {
+                                this.extra.home_hidden.retain(|(k, _)| k != key)
+                            } else {
+                                this.extra.home_hidden.push((key.clone(), name.clone()))
+                            }
+                            this.save()
+                        }
+                    }
+                    if let Some((a, b)) = to {
+                        rows.swap(a, b);
+                        this.extra.home_order = rows.into_iter().map(|r| r.0).collect();
+                        this.save()
+                    }
+                    if !(this.extra.home_order.is_empty()
+                        && this.extra.home_hidden.is_empty()
+                        && this.extra.home_hidden_groups.is_empty())
+                        && action(ui, tr("Reset"), Icon::Repeat, false)
+                    {
+                        this.extra.home_order.clear();
+                        this.extra.home_hidden.clear();
+                        this.extra.home_hidden_groups.clear();
+                        this.save()
+                    }
+                });
+            },
+        );
     }
 }
 fn spinner_row(ui: &mut Ui) {
