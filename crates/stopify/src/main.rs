@@ -595,8 +595,10 @@ impl App for Stopify {
             || self.desk.as_ref().is_some_and(|d| d.extra.custom_css)
         {
             400
-        } else {
+        } else if self.desk.as_ref().is_some_and(|d| d.audio.is_playing() || d.audio.audio_loading) {
             1500
+        } else {
+            4000
         };
         ctx.request_repaint_after(Duration::from_millis(poll_ms));
         if self.measure_display() {

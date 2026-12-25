@@ -54,8 +54,11 @@ pub enum Event {
     ExportDone(u64, ExportOutcome),
     ProfileSaved(String, String, Result<(), ()>),
     PickedDownloadFolder(Option<String>),
+    PickedExtension(Option<String>),
     /// Songs for an extension: its run, its request, and what they are for.
     ExtensionTracks(u64, u64, Vec<Track>, extensions::TrackUse),
+    /// Async Spotify host response for an extension request.
+    ExtensionReply(u64, u64, extensions::ApiOutcome),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -407,6 +410,10 @@ impl Jobs {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::PickedDownloadFolder(native::pick_folder())));
     }
+    pub fn pick_extension(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::PickedExtension(native::pick_extension())));
+    }
     pub fn export_tracks(
         &self,
         id: u64,
@@ -554,6 +561,23 @@ impl Jobs {
             let mut found = j.tracks_of(&uris).await;
             found.sort_by_key(|t| uris.iter().position(|u| *u == t.uri));
             j.send(Event::ExtensionTracks(run, id, found, to));
+        });
+    }
+    pub fn extension_api(&self, run: u64, id: u64, req: extensions::ApiRequest) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(60),
+                extensions::execute_api(j.api.clone(), j.user.clone(), req),
+            )
+            .await
+            .unwrap_or_else(|_| extensions::ApiOutcome {
+                result: Err("The Spotify request took too long".into()),
+                refresh: Vec::new(),
+                notice: None,
+                likes_delta: None,
+            });
+            j.send(Event::ExtensionReply(run, id, outcome));
         });
     }
     /// The songs and episodes of `uris` that can be played.

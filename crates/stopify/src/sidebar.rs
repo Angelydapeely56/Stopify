@@ -47,12 +47,12 @@ fn slide_at(t: f32, over: f32) -> f32 {
     if t < wait + run { ((t - wait) * 40.).clamp(0., over) } else { over - ((t - 2. * wait - run) * 40.).clamp(0., over) }
 }
 /// One line that runs under a soft edge, and moves while the pointer is on it.
-fn sliding_text(ui: &mut Ui, key: &str, a: Rect, s: &str, size: f32) {
+fn sliding_text(ui: &mut Ui, key: &str, a: Rect, s: &str, size: f32, color: Color) {
     let l = ui.layout_text(s, &TextStyle::new(size).weight(Weight::Bold));
     let y = (a.center().y - l.size.y * 0.5).round();
     let over = l.size.x - a.width();
     if over <= 0.5 {
-        ui.painter().text(vec2(a.left(), y), &l, text_color());
+        ui.painter().text(vec2(a.left(), y), &l, color);
         return;
     }
     let id = ui.make_id((key, s));
@@ -69,7 +69,7 @@ fn sliding_text(ui: &mut Ui, key: &str, a: Rect, s: &str, size: f32) {
     ui.ctx.set(id, (since, x));
     let clip = ui.clip;
     ui.clip = clip.intersect(a);
-    ui.painter().text(vec2(a.left() - x, y), &l, text_color());
+    ui.painter().text(vec2(a.left() - x, y), &l, color);
     let edge = |x| rect(x, a.top(), 16., a.height());
     let left = (x / 16.).min(1.);
     ui.painter().gradient(edge(a.right() - 16.), 0., panel_color().fade(0.), panel_color(), vec2(1., 0.));
@@ -347,12 +347,22 @@ impl Desk {
             let w = ui.available_width();
             let a = row(ui, w);
             self.now_art(ui, a);
-            if hit(ui, "show", a, tr("Expand player")).0.clicked() {
+            let cover_tip = song
+                .album
+                .as_ref()
+                .filter(|al| al.uri.starts_with("spotify:album:"))
+                .map_or_else(|| tr("Expand player"), |_| tr("Go to album"));
+            if hit(ui, "show", a, cover_tip).0.clicked() && !self.open_song_album(&song) {
                 self.expand_player()
             }
             let a = row(ui, 87.);
             let title = if song.title.is_empty() { tr("Untitled") } else { item_title(&song.uri, &song.title) };
-            sliding_text(ui, "title", sub(a, 0., 12., w - lerp(38., 70., if catalog { hover } else { 0. }), 32.), title, 21.6);
+            let title_rect = sub(a, 0., 12., w - lerp(38., 70., if catalog { hover } else { 0. }), 32.);
+            let (title_r, title_h) = hit(ui, "detail-title", title_rect, title);
+            sliding_text(ui, "title", title_rect, title, 21.6, text_color().lerp(accent_color(), title_h));
+            if title_r.clicked() {
+                self.open_song_release(&song);
+            }
             self.artist_line(ui, ui.make_id("by"), sub(a, 0., 43., w - 76., 18.), &song, SMALL);
             let place = |x: f32| Rect::from_center_size(vec2(a.right() - x, a.top() + 38.6), Vec2::splat(30.));
             if catalog && hover > 0.01 {

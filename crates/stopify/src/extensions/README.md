@@ -1,7 +1,8 @@
 # Stopify extensions
 
-An extension is one JavaScript file. Put it in this folder, or drop it on the window, then turn it
-on in **Settings → Extensions**. Save the file and it starts again with your changes.
+An extension is one JavaScript file. Put it in this folder, drop it on the window, or click **Add
+extension…** in **Settings → Extensions**, then turn it on. Save the file and it starts again with
+your changes.
 
 ```js
 // @name Skip short songs
@@ -14,15 +15,28 @@ Spicetify.Player.addEventListener("songchange", () => {
 });
 ```
 
-What `console.log` prints and every error lands in `../extension-data/<file>.log`. What an
-extension stores is next to it.
+What `console.log` prints and every error lands in `../extension-data/<file>.log` (you can also
+open it directly from **Settings → Extensions → View log**). What an extension stores is next to it.
+
+## Permissions
+
+Add one or more `// @permission` lines at the top of the file to declare what the extension needs:
+
+| Permission | What it allows |
+|---|---|
+| `// @permission network` | `fetch()` and `CosmosAsync` to public `https://` addresses (never your local network or Spotify tokens). |
+| `// @permission library` | Reading playlists, folders, Liked Songs, catalog metadata (tracks, albums, artists, search, tempos), profile info, and watching library/playlist events. |
+| `// @permission playlists` | Creating/editing/removing playlists and folders, adding/removing/moving playlist tracks, and liking/unliking songs (also implies `library` read access). |
+
+You can combine permissions on one line: `// @permission network, library, playlists`.
 
 ## Extensions made for Spicetify
 
-The interface has the names of Spicetify's, so extensions that only control the player, the queue,
-menus or shortcuts can run as they are, or with small changes. Stopify is not a web page, though:
-there is no `document`, no HTML and CSS, no React, and no Spotify-internal modules. Extensions that
-build their own web elements stop with a message that says so.
+The interface has the names of Spicetify's, so extensions that control the player, the queue,
+playlists, Liked Songs, menus, or shortcuts can run as they are, or with small changes. Stopify is
+not a web page, though: there is no `document`, no HTML and CSS, no React, and no Spotify-internal
+modules. Use `Stopify.settings` for native extension settings in **Settings → Extensions**, and
+`PopupModal.display` / `Stopify.ui.showModal` for native interactive dialogs.
 
 ## What there is
 
@@ -40,27 +54,36 @@ build their own web elements stop with a message that says so.
 | `Player.getHeart()` `setHeart(on)` `toggleHeart()` | Liked Songs. |
 | `Player.playUri(uri)` | A song, album, playlist, artist or episode. |
 | `Queue`, `addToQueue([{ uri }])`, `Stopify.playNext(uris)`* | The next 50 songs, and adding to them. |
+| `Platform.RootlistAPI` | `getContents()`, `createPlaylist(name, opts)`, `createFolder(name, opts)`, `renameFolder(uri, name)`, `remove(uris)`, `move(uris, opts)`. Needs `library` / `playlists`. |
+| `Platform.PlaylistAPI` | `getContents(uri, opts)`, `getMetadata(uri)`, `getPlaylist(uri, opts)`, `add(uri, uris, opts)`, `remove(uri, items)`, `move(uri, uids, opts)`, `updateDetails(uri, details)`, `resync(uri)`, `getEvents()`. Needs `library` / `playlists`. |
+| `Platform.LibraryAPI` & `CurationAPI` | `getTracks(opts)`, `contains(...uris)`, `add({ uris })`, `remove({ uris })`, `getEvents()`. Needs `library` / `playlists`. |
+| `Stopify.playlists`* | `list()`, `tree()`, `get(uri, opts)`, `getMetadata(uri)`, `create(name, opts)`, `createFolder(name, opts)`, `renameFolder(uri, name)`, `delete(uri)`, `add(uri, uris, opts)`, `remove(uri, items)`, `move(uri, uids, opts)`, `update(uri, details)`, `resync(uri)`, `onChange(fn)`. |
+| `Stopify.library`* | `getTracks(opts)`, `contains(uris)`, `like(uris)`, `unlike(uris)`, `onChange(fn)`. |
+| `Stopify.catalog`* | `getTracks(uris)`, `getAlbum(uri)` (includes `label`, `year`), `getArtist(uri)` (includes `bio`, `topCities`, `editorialPlaylists`), `search(query, opts)`, `getTempos(uris)`, `getProfile()`. Needs `library`. |
+| `Stopify.settings`* | Native settings in **Settings → Extensions**: `define(fields)`, `get(id)`, `getAll()`, `set(id, value)`, `setInfo(id, text)`, `onChange(fn)`, `onAction(fn)`. Field types: `section`, `info`, `toggle`, `text`, `secret`, `select`, `number`, `playlist`, `button`. |
+| `Stopify.ui.showModal({...})`*, `PopupModal.display({...})`, `hide()` | Native modal with `title`, `text`/`content`, optional `sections: [{ heading, text, items }]`, `progress` (`0…1`), and `buttons: [{ id, label, primary, danger, onClick }]`. |
 | `showNotification(text, isError)` | |
 | `new Topbar.Button(label, icon, onClick, disabled)` | In the menu of the player, and at the top of the Spotify version. |
 | `new Playbar.Button(label, icon, onClick, disabled, active)` | In the menu of the player. |
 | `new Menu.Item(name, checked, onClick, icon).register()` | In the same menu. `setState(checked)`, `setName(name)`. |
 | `new ContextMenu.Item(name, onClick(uris), shouldAdd(uris), icon).register()` | In the menus of songs, albums, artists and playlists. |
 | `Keyboard.registerShortcut("ctrl+shift+k", fn)`, `Mousetrap.bind(…)` | Shortcuts of the app come first. |
-| `PopupModal.display({ title, content })`, `hide()` | `content` is text. |
-| `LocalStorage.get/set/remove/clear`, `localStorage` | Up to 1 MB for each extension. |
+| `LocalStorage.get/set/remove/clear`, `localStorage` | Up to 8 MB for each extension. |
 | `Platform.History.push("/album/…")`, `goBack()`, `goForward()`, `listen(fn)` | |
 | `Platform.ClipboardAPI.copy(text)` | |
 | `URI.fromString(…)`, `URI.isTrack(uri)`, … | |
 | `Stopify.theme.set({ accent: "#ff8800", bgTop: "#000" })`*, `theme.reset()`* | The names are those of the variables in `custom.css`, such as `--bg-top`. |
-| `fetch(url, { method, headers, body })`, `CosmosAsync.get(url)` | Needs the line `// @permission network`. |
-| `setTimeout`, `setInterval`, `console`, `Promise`, `async`/`await` | |
+| `fetch(url, { method, headers, body, signal })`, `CosmosAsync.get(url)` | Needs `// @permission network`. |
+| `URL`, `URLSearchParams`, `AbortController`, `structuredClone`, `DOMException`, `atob`/`btoa`, `setTimeout`, `setInterval`, `console`, `Promise`, `async`/`await` | |
 
 Icons go by name: `Heart`, `Star`, `Clock`, `Pin`, `Music`, `Queue`, `Palette`, `Sparkles`, `Flash`,
 `Download`, `Link`, `Search`, `Gear` and so on, or by the names in `Spicetify.SVGIcons`.
 
 ## Limits
 
-An extension runs on its own, apart from the app and from other extensions. It cannot read files, start programs or see
-your Spotify login. It reaches the internet only with permission, only over `https://`, and never
-your local network. It may use 64 MB of memory, and one that is busy for more than two seconds at a
+An extension runs on its own, apart from the app and from other extensions. It cannot read files,
+start programs or see your Spotify login token. It reaches the internet only with `network`
+permission, only over `https://`, and never your local network. It reads or edits your Spotify
+library/playlists only with `library`/`playlists` permissions through Stopify's native bridge. It
+may use 128 MB of memory and 8 MB of storage, and one that is busy for more than two seconds at a
 time is stopped. The menu of the player has room for the first ten buttons.

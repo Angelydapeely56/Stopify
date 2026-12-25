@@ -1239,14 +1239,24 @@ pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
     response.clicked()
 }
 
-// Keep the short in-app list available offline, including for manual upgrades.
-fn highlights() -> impl Iterator<Item = &'static str> {
+fn clean_release_line(line: &str) -> String {
+    line.replace('`', "").replace("**", "").trim().to_owned()
+}
+
+// Keep the full in-app changelog available offline, including for manual upgrades.
+fn changelog_items() -> Vec<String> {
     include_str!("../../../RELEASE_NOTES.md")
         .lines()
         .take_while(|line| *line != "## Downloads")
         .filter_map(|line| line.strip_prefix("- "))
         .filter(|line| cfg!(windows) || !line.starts_with("Windows:"))
-        .take(3)
+        .map(clean_release_line)
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+fn highlights() -> impl Iterator<Item = String> {
+    changelog_items().into_iter().take(3)
 }
 
 fn pending_news(dir: &Path, current: &str) -> bool {
@@ -1330,7 +1340,16 @@ impl News {
         let mut done = ctx.input.take_key(Key::Escape)
             || ctx.input.take_key(Key::Enter)
             || ctx.input.take_key(Key::Space);
-        welcome_panel("updated", screen, t, 0.)
+        let w = (screen.width() - 32.).clamp(340., 580.);
+        let h = (screen.height() - 64.).clamp(380., 540.);
+        let panel_rect = Rect::from_center_size(
+            screen.center() + vec2(0., 15. * (1. - t)),
+            vec2(w, h),
+        );
+        Panel::new("updated", panel_rect)
+            .corner(36.)
+            .padding(29.)
+            .presence(t)
             .order(Order::Popup)
             .show(ctx, |ui| {
                 let a = ui.available();
@@ -1341,23 +1360,37 @@ impl News {
                     t,
                     false,
                 );
-                let first = 201. - (highlights().count() as f32 - 1.) * 20.;
-                for (i, line) in highlights().enumerate() {
-                    let y = first + i as f32 * 40.;
-                    ui.painter()
-                        .icon(sub(a, 22., y, 24., 32.).center(), 17., Icon::Check, accent_color());
-                    text(
-                        ui,
-                        sub(a, 56., y, a.width() - 62., 32.),
-                        line,
-                        15.,
-                        Weight::Medium,
-                        WHITE,
-                    );
-                }
+                let list_top = 144.;
+                let btn_h = 54.;
+                let list_h = (a.height() - list_top - btn_h - 18.).max(80.);
+                let list_rect = sub(a, 0., list_top, a.width(), list_h);
+                let items = changelog_items();
+                ui.in_rect("whats-new-list", list_rect, |ui| {
+                    ScrollArea::new()
+                        .id("whats-new-scroll")
+                        .fade(8., 18.)
+                        .show(ui, |ui| {
+                            ui.spacing = 10.;
+                            let text_w = (ui.available_width() - 40.).max(120.);
+                            let style = TextStyle::new(14.5).weight(Weight::Medium).wrap(text_w);
+                            for line in &items {
+                                let laid = ui.layout_text(line, &style);
+                                let row_h = laid.size.y.max(22.);
+                                let r = row(ui, row_h);
+                                ui.painter().icon(
+                                    vec2(r.left() + 14., r.top() + 10.5),
+                                    16.,
+                                    Icon::Check,
+                                    accent_color(),
+                                );
+                                ui.painter().text(vec2(r.left() + 34., r.top()), &laid, WHITE);
+                            }
+                            ui.space(4.);
+                        });
+                });
                 done |= update_primary(
                     ui,
-                    sub(a, 0., 306., a.width(), 58.),
+                    sub(a, 0., a.height() - btn_h, a.width(), btn_h),
                     tr("OK"),
                     false,
                     0.,
@@ -1413,6 +1446,9 @@ mod tests {
         // The release workflow asks for the same.
         assert_eq!(include_str!("../../../RELEASE_NOTES.md").lines().next(), Some(&*format!("# Stopify {CURRENT_VERSION}")));
         assert!((1..=3).contains(&highlights().count()));
+        let full = changelog_items();
+        assert!(full.len() >= highlights().count());
+        assert!(full.iter().all(|l| !l.contains('`') && !l.contains("**")));
     }
 
     #[test]

@@ -193,6 +193,47 @@ pub fn pick_image() -> Option<String> {
 }
 
 #[cfg(windows)]
+pub fn pick_extension() -> Option<String> {
+    pick_image()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_extension() -> Option<String> {
+    use std::process::Command;
+    for (bin, args) in [
+        ("zenity", vec!["--file-selection", "--file-filter=JavaScript | *.js"]),
+        ("kdialog", vec!["--getopenfilename", ".", "*.js"]),
+    ] {
+        let Ok(out) = Command::new(bin).args(args).output() else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub fn pick_extension() -> Option<String> {
+    use std::process::Command;
+    let script = r#"POSIX path of (choose file with prompt "Choose extension (.js)")"#;
+    let out = Command::new("osascript")
+        .args(["-e", script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
+}
+
+#[cfg(windows)]
 pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
     // The source is an in-memory Canvas MP4, never an episode video or URL.
     unsafe {

@@ -18,8 +18,16 @@ pub enum Menu {
         folder: bool,
     },
     Delete(String, String),
-    /// Something an extension has to say.
-    Message { title: String, from: String, body: String },
+    /// Something an extension has to say, optionally with sections, progress, and action buttons.
+    Message {
+        run: Option<u64>,
+        title: String,
+        from: String,
+        body: String,
+        sections: Vec<extensions::ModalSection>,
+        buttons: Vec<extensions::ModalButton>,
+        progress: Option<f32>,
+    },
     Logout,
     Clear,
     Song(Box<Track>, Option<(String, String)>),
@@ -832,6 +840,8 @@ impl Desk {
         let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. } | Message { .. });
         let w = if matches!(m, ProfileEdit { .. }) {
             448.
+        } else if matches!(m, Message { sections, buttons, .. } if !sections.is_empty() || !buttons.is_empty()) {
+            520.
         } else if dialog {
             428.
         } else if matches!(m, Song(..)) || matches!(m, Artist { .. }) {
@@ -851,9 +861,19 @@ impl Desk {
             ProfileEdit { .. } => 330.,
             Delete(..) | Clear => 206.,
             // About as much as the text needs. The rest scrolls.
-            Message { body, .. } => {
-                let lines: usize = body.lines().map(|l| l.chars().count().div_ceil(44).max(1)).sum();
-                (lines as f32 * 22. + 150.).clamp(190., 420.).min((ctx.screen.height() - 24.).max(190.))
+            Message { body, sections, progress, .. } => {
+                let mut lines: usize = body.lines().map(|l| l.chars().count().div_ceil(48).max(1)).sum();
+                for s in sections {
+                    if !s.heading.is_empty() {
+                        lines += 2;
+                    }
+                    if !s.text.is_empty() {
+                        lines += s.text.lines().map(|l| l.chars().count().div_ceil(48).max(1)).sum::<usize>();
+                    }
+                    lines += s.items.len();
+                }
+                let bar = if progress.is_some() { 26. } else { 0. };
+                (lines as f32 * 22. + 156. + bar).clamp(200., 540.).min((ctx.screen.height() - 24.).max(200.))
             }
             _ => (content + pad * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
         };
@@ -1143,21 +1163,68 @@ impl Desk {
                             }))
                         }
                     }
-                    Message { title, from, body } => {
+                    Message { run, title, from, body, sections, buttons, progress } => {
                         heading(ui, title);
-                        let shown = rect(a.left(), a.top() + 42., a.width(), a.height() - 42. - 50.);
+                        let mut top = a.top() + 42.;
+                        if let Some(p) = *progress {
+                            let p = p.clamp(0., 1.);
+                            let bar = rect(a.left(), top + 4., a.width(), 8.);
+                            ui.painter().fill(bar, Corner::Capsule, Color::white(0.10));
+                            if p > 0.001 {
+                                ui.painter().fill(rect(bar.left(), bar.top(), (bar.width() * p).max(8.), bar.height()), Corner::Capsule, accent_color());
+                            }
+                            top += 22.;
+                        }
+                        let shown = rect(a.left(), top, a.width(), (a.height() - (top - a.top()) - 52.).max(40.));
                         ui.in_rect("message", shown, |ui| {
                             ScrollArea::new().show(ui, |ui| {
                                 for line in body.lines() {
                                     if line.trim().is_empty() { ui.space(6.) } else { para(ui, line) }
                                 }
+                                for sec in sections.iter() {
+                                    if !sec.heading.is_empty() {
+                                        ui.space(8.);
+                                        let r = row(ui, 24.);
+                                        text(ui, r, &sec.heading, 14.5, Weight::Bold, WHITE);
+                                    }
+                                    if !sec.text.is_empty() {
+                                        for line in sec.text.lines() {
+                                            if line.trim().is_empty() { ui.space(4.) } else { para(ui, line) }
+                                        }
+                                    }
+                                    for item in &sec.items {
+                                        let r = row(ui, 22.);
+                                        text(ui, sub(r, 8., 0., (r.width() - 8.).max(20.), 22.), item, 13., Weight::Regular, MUTED);
+                                    }
+                                }
                             })
                         });
-                        let w = button_width(ui, tr("Close"), 14., 32., 96.);
-                        let b = rect(a.right() - w, a.bottom() - 39., w, 39.);
-                        text(ui, rect(a.left(), b.top(), a.width() - w - 12., 39.), from, 12.5, Weight::Medium, FAINT);
-                        if pill(ui, "close", b, tr("Close"), None, true) {
+                        let close_w = button_width(ui, tr("Close"), 14., 32., 88.);
+                        let mut x = a.right();
+                        let by = a.bottom() - 39.;
+                        x -= close_w;
+                        if pill(ui, "close", rect(x, by, close_w, 39.), tr("Close"), None, buttons.is_empty()) {
                             close = true
+                        }
+                        if let Some(run_id) = *run {
+                            for btn in buttons.iter().rev().take(4) {
+                                let w = button_width(ui, &btn.label, 13.5, 28., 84.).min(168.);
+                                x -= w + 8.;
+                                let old_enabled = std::mem::replace(&mut ui.enabled, !btn.disabled);
+                                let clicked = if btn.danger {
+                                    outline(ui, ("modal-btn", &btn.id), rect(x, by + 2., w, 35.), &btn.label)
+                                } else {
+                                    pill(ui, ("modal-btn", &btn.id), rect(x, by, w, 39.), &btn.label, None, btn.primary)
+                                };
+                                ui.enabled = old_enabled;
+                                if clicked {
+                                    self.extensions.press_modal(run_id, &btn.id);
+                                }
+                            }
+                        }
+                        let left_w = (x - a.left() - 10.).max(0.);
+                        if left_w > 30. {
+                            text(ui, rect(a.left(), by, left_w, 39.), from, 12.5, Weight::Medium, FAINT);
                         }
                     }
                     Delete(..) | Clear => {

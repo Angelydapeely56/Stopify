@@ -362,19 +362,45 @@ impl Desk {
 
     // ----- collections -----
 
+    fn cached_list_order(
+        &mut self,
+        tracks: &[Track],
+        sort: PlaylistSortSetting,
+        query: &str,
+    ) -> std::rc::Rc<Vec<usize>> {
+        let ptr = tracks.as_ptr() as usize;
+        let len = tracks.len();
+        if let Some((c_ptr, c_len, c_sort, c_query, cached)) = &self.v.list_order {
+            if *c_ptr == ptr && *c_len == len && *c_sort == sort && c_query == query {
+                return cached.clone();
+            }
+        }
+        let mut order = playlist_sort_order(tracks, sort);
+        if !query.is_empty() {
+            order.retain(|idx| {
+                tracks
+                    .get(*idx)
+                    .is_some_and(|t| track_matches_filter(t, query))
+            });
+        }
+        let rc = std::rc::Rc::new(order);
+        self.v.list_order = Some((ptr, len, sort, query.to_owned(), rc.clone()));
+        rc
+    }
+
     fn collection(&mut self, ui: &mut Ui, p: &Page) {
         let mut liked_list = false;
-        let mut order: Option<Vec<usize>> = None;
+        let mut order: Option<std::rc::Rc<Vec<usize>>> = None;
         let mut sort_setting: Option<PlaylistSortSetting> = None;
         if let Page::List(l) = p {
             liked_list = l.uri == LIKED || l.uri == LIKED_SONGS_URI || self.route.uri() == LIKED;
             let sort = self.playlist_sort_for(&l.uri, liked_list);
             sort_setting = Some(sort);
-            order = Some(playlist_sort_order(&l.tracks, sort));
+            order = Some(self.cached_list_order(&l.tracks, sort, ""));
         }
         let Some(h) = Head::of(p) else { return };
         ui.spacing = 0.;
-        self.head(ui, &h, order.as_deref());
+        self.head(ui, &h, order.as_deref().map(Vec::as_slice));
         ui.space(12.);
         // A playlist has its description in the head there.
         if !h.text.is_empty() && !(css::spotify() && matches!(p, Page::List(_))) {
@@ -416,38 +442,27 @@ impl Desk {
             Page::Track(t) => self.song(ui, t, h.rows),
             Page::List(l) => {
                 let picked = self.playlist_sort_control(ui, &l.uri, liked_list);
-                if Some(picked) != sort_setting {
-                    order = Some(playlist_sort_order(&l.tracks, picked));
-                }
+                let active_sort = if Some(picked) != sort_setting { picked } else { sort_setting.unwrap_or(picked) };
                 self.mix_tools(ui, l, own);
                 if !css::spotify() {
                     ui.space(8.)
                 }
-                let filtering = self.v.playlist_find_open && !self.v.playlist_find_query.trim().is_empty();
+                let query = if self.v.playlist_find_open {
+                    self.v.playlist_find_query.trim().to_owned()
+                } else {
+                    String::new()
+                };
+                let filtering = !query.is_empty();
+                let list_order = self.cached_list_order(&l.tracks, active_sort, &query);
                 if self.v.playlist_find_open && !self.v.rendering_old {
                     let total = l.tracks.len();
                     if filtering {
-                        if let Some(o) = order.as_mut() {
-                            o.retain(|idx| {
-                                l.tracks
-                                    .get(*idx)
-                                    .is_some_and(|t| track_matches_filter(t, &self.v.playlist_find_query))
-                            });
-                        }
-                        self.v.playlist_find_matches = Some((order.as_ref().map_or(0, Vec::len), total));
+                        self.v.playlist_find_matches = Some((list_order.len(), total));
                     } else {
                         self.v.playlist_find_matches = Some((total, total));
                     }
-                } else if filtering {
-                    if let Some(o) = order.as_mut() {
-                        o.retain(|idx| {
-                            l.tracks
-                                .get(*idx)
-                                .is_some_and(|t| track_matches_filter(t, &self.v.playlist_find_query))
-                        });
-                    }
                 }
-                if filtering && order.as_ref().is_some_and(Vec::is_empty) {
+                if filtering && list_order.is_empty() {
                     if state(
                         ui,
                         Icon::Search,
@@ -459,7 +474,7 @@ impl Desk {
                     }
                 } else {
                     let art = h.rows.art && ui.available_width() >= TIGHT;
-                    self.rows(ui, Rows { art, order: order.as_deref(), ..h.rows });
+                    self.rows(ui, Rows { art, order: Some(list_order.as_slice()), ..h.rows });
                 }
             }
             _ => {

@@ -630,7 +630,7 @@ impl Desk {
         self.v.right_targets.push((a, Menu::track(t.clone(), None)));
         let (r, h) = hit(ui, "title", top, name(&t));
         text(ui, top, name(&t), size, Weight::Semibold, WHITE.lerp(accent_color(), h));
-        if r.clicked() {
+        if r.clicked() && !self.open_song_release(&t) {
             self.expand_player()
         }
         let low = if t.explicit {

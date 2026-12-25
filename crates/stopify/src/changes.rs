@@ -24,6 +24,7 @@ pub struct Undo {
     message: &'static str,
     membership: Option<(String, bool)>,
     liked: Option<(String, bool)>,
+    notice: Option<extensions::ChangeNotice>,
 }
 impl Change {
     fn message(&self) -> &'static str {
@@ -266,6 +267,28 @@ impl Desk {
         } else {
             None
         };
+        let notice = match &c {
+            Like(t, on) => Some(extensions::ChangeNotice::Library {
+                add: *on,
+                uris: vec![t.uri.clone()],
+            }),
+            Add(u, t) => Some(extensions::ChangeNotice::Playlist {
+                uri: u.clone(),
+                operation: "add",
+                uris: vec![t.uri.clone()],
+            }),
+            Remove(u, _) => Some(extensions::ChangeNotice::Playlist {
+                uri: u.clone(),
+                operation: "remove",
+                uris: Vec::new(),
+            }),
+            Move(u, ..) => Some(extensions::ChangeNotice::Playlist {
+                uri: u.clone(),
+                operation: "move",
+                uris: Vec::new(),
+            }),
+            _ => None,
+        };
         self.pending = Some(Undo {
             pages: old,
             keys,
@@ -277,6 +300,7 @@ impl Desk {
             message: c.message(),
             membership,
             liked,
+            notice,
         });
         let j = self.jobs.clone();
         tokio::spawn(async move {
@@ -314,6 +338,9 @@ impl Desk {
             }
             Ok(new) => {
                 ctx.toast(Some(Icon::Check), undo.message);
+                if let Some(notice) = undo.notice {
+                    self.extensions.notify_change(&notice);
+                }
                 if let Some(u) = undo.delete {
                     self.pages.remove(&Route::item(&u));
                     self.pages.remove(&Route::Library(u.clone()));

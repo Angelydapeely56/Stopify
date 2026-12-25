@@ -17,18 +17,18 @@ use std::{
 };
 
 const API: &str = include_str!("api.js");
-const MEMORY: usize = 64 << 20;
+const MEMORY: usize = 128 << 20;
 const STACK: usize = 1 << 20;
 /// How long an extension may take to start, and to answer one event.
 const START: Duration = Duration::from_secs(5);
 const TURN: Duration = Duration::from_secs(2);
 /// Calls the app has not got to yet.
 const WAITING: usize = 256;
-const MESSAGE: usize = 512 << 10;
-const STORAGE: usize = 1 << 20;
-const LOG: u64 = 256 << 10;
+const MESSAGE: usize = 2 << 20;
+const STORAGE: usize = 8 << 20;
+const LOG: u64 = 512 << 10;
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct MenuItem {
     pub id: u64,
     pub name: String,
@@ -51,13 +51,85 @@ pub struct Button {
     pub disabled: bool,
     pub active: bool,
 }
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Request {
     pub id: u64,
     pub url: String,
     pub method: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PlaylistRemoveItem {
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub uid: String,
+}
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingKind {
+    Section,
+    Info,
+    Toggle,
+    Text,
+    Secret,
+    Select,
+    Number,
+    Playlist,
+    Button,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SettingOption {
+    pub value: String,
+    pub label: String,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SettingField {
+    #[serde(default)]
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: SettingKind,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub placeholder: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub options: Vec<SettingOption>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
+    #[serde(default)]
+    pub value: serde_json::Value,
+    #[serde(default)]
+    pub disabled: bool,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ModalSection {
+    #[serde(default)]
+    pub heading: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ModalButton {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default)]
+    pub danger: bool,
+    #[serde(default)]
+    pub disabled: bool,
 }
 /// What an extension can ask for. This list is all there is.
 #[derive(Debug, Deserialize, PartialEq)]
@@ -86,10 +158,115 @@ pub enum Call {
     MenuItems { count: usize },
     Menu { token: u64, items: Vec<MenuItem> },
     Keys { keys: Vec<String> },
-    Modal { title: String, text: String },
+    Modal {
+        title: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        sections: Vec<ModalSection>,
+        #[serde(default)]
+        buttons: Vec<ModalButton>,
+        #[serde(default)]
+        progress: Option<f32>,
+    },
     CloseModal,
     Theme { colors: Option<BTreeMap<String, String>> },
     Fetch(Request),
+    SettingsSchema { fields: Vec<SettingField> },
+    SettingsValue { id: String, value: serde_json::Value },
+    RootlistContents { id: u64 },
+    CreatePlaylist {
+        id: u64,
+        name: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        public: Option<bool>,
+        #[serde(default)]
+        position: Option<String>,
+        #[serde(default)]
+        anchor: Option<String>,
+    },
+    CreateFolder {
+        id: u64,
+        name: String,
+        #[serde(default)]
+        position: Option<String>,
+        #[serde(default)]
+        anchor: Option<String>,
+    },
+    RenameFolder { id: u64, uri: String, name: String },
+    RemoveFromRootlist { id: u64, uris: Vec<String> },
+    MoveInRootlist {
+        id: u64,
+        uris: Vec<String>,
+        position: String,
+        #[serde(default)]
+        anchor: Option<String>,
+    },
+    PlaylistContents {
+        id: u64,
+        uri: String,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default)]
+        limit: usize,
+    },
+    PlaylistAdd {
+        id: u64,
+        uri: String,
+        uris: Vec<String>,
+        #[serde(default)]
+        position: Option<String>,
+        #[serde(default)]
+        anchor: Option<String>,
+    },
+    PlaylistRemove {
+        id: u64,
+        uri: String,
+        items: Vec<PlaylistRemoveItem>,
+    },
+    PlaylistMove {
+        id: u64,
+        uri: String,
+        uids: Vec<String>,
+        position: String,
+        #[serde(default)]
+        anchor: Option<String>,
+    },
+    PlaylistUpdate {
+        id: u64,
+        uri: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+    },
+    PlaylistResync { id: u64, uri: String },
+    LibraryTracks {
+        id: u64,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default)]
+        limit: usize,
+        #[serde(default)]
+        sort_field: Option<String>,
+        #[serde(default)]
+        sort_order: Option<String>,
+    },
+    LibraryContains { id: u64, uris: Vec<String> },
+    LibraryModify { id: u64, uris: Vec<String>, add: bool },
+    CatalogTracks { id: u64, uris: Vec<String> },
+    CatalogAlbum { id: u64, uri: String },
+    CatalogArtist { id: u64, uri: String },
+    CatalogSearch {
+        id: u64,
+        query: String,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    CatalogTempos { id: u64, uris: Vec<String> },
+    Profile { id: u64 },
     Error { message: String },
     /// The extension is over, with the reason unless it was told to stop.
     #[serde(skip)]

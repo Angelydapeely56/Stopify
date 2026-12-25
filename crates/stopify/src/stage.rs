@@ -568,7 +568,17 @@ impl Desk {
         });
         let l = clamp(ui, name, if w < 360. { 22. } else { 28. }, Weight::Bold, w - 48., 2);
         // The title grows upwards, so everything under it stays put.
-        ui.painter().text(vec2(a.left(), (a.top() + 72. - l.size.y).round()), &l, WHITE);
+        let title_pos = vec2(a.left(), (a.top() + 72. - l.size.y).round());
+        let title_rect = rect(title_pos.x, title_pos.y, l.size.x.min(w - 48.), l.size.y);
+        if let Some(t) = &song {
+            let (r, h) = hit(ui, "stage-title", title_rect, name);
+            ui.painter().text(title_pos, &l, WHITE.lerp(accent_color(), h));
+            if r.clicked() {
+                self.open_song_release(t);
+            }
+        } else {
+            ui.painter().text(title_pos, &l, WHITE);
+        }
         let low = sub(a, 0., 76., w, 24.);
         if let Some(t) = &song {
             let about = sub(a, 0., 0., w, 100.);
@@ -627,13 +637,24 @@ impl Desk {
             let w = ui.available_width();
             let a = row(ui, w);
             self.now_art(ui, a);
-            if hit(ui, "show", a, tr("Expand player")).0.clicked() {
+            let cover_tip = song
+                .album
+                .as_ref()
+                .filter(|al| al.uri.starts_with("spotify:album:"))
+                .map_or_else(|| tr("Expand player"), |_| tr("Go to album"));
+            if hit(ui, "show", a, cover_tip).0.clicked() && !self.open_song_album(&song) {
                 self.expand_player()
             }
             ui.space(16.);
-            let l = clamp(ui, if song.title.is_empty() { tr("Untitled") } else { &song.title }, 20., Weight::Bold, w - 40., 2);
+            let title = if song.title.is_empty() { tr("Untitled") } else { item_title(&song.uri, &song.title) };
+            let l = clamp(ui, title, 20., Weight::Bold, w - 40., 2);
             let a = row(ui, l.size.y);
-            ui.painter().text(a.min, &l, WHITE);
+            let title_rect = rect(a.left(), a.top(), l.size.x.min(w - 40.), a.height());
+            let (title_r, title_h) = hit(ui, "glass-detail-title", title_rect, title);
+            ui.painter().text(a.min, &l, WHITE.lerp(accent_color(), title_h));
+            if title_r.clicked() {
+                self.open_song_release(&song);
+            }
             self.heart(ui, "like", sub(a, w - 34., a.height() * 0.5 - 17., 34., 34.), &song, 1.);
             let a = row(ui, 24.);
             let a = if song.explicit {

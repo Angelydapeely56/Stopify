@@ -1009,6 +1009,10 @@ pub struct View {
     pub selection_uri: String,
     pub selected_tracks: HashSet<String>,
     pub selection_anchor: Option<usize>,
+    /// Pending album-vs-solo-song navigation `(album_route, track_route)` when the album wasn't cached yet.
+    pub open_song_release: Option<(Route, Route)>,
+    /// Cached sorted/filtered playlist row order keyed by `(tracks_ptr, tracks_len, sort, query)`.
+    pub list_order: Option<(usize, usize, PlaylistSortSetting, String, std::rc::Rc<Vec<usize>>)>,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]

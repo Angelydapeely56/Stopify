@@ -1000,8 +1000,13 @@ impl Desk {
                     });
                 }
                 let u = row(ui, 42.);
-                text(ui, sub(u, 0., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
-                if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
+                let whats_new_w = button_width(ui, tr("What’s new"), 14., 40., 126.);
+                let debug_w = 176.;
+                text(ui, sub(u, 0., 0., (u.width() - debug_w - whats_new_w - 24.).max(40.), 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
+                if pill(ui, "whats-new-btn", sub(u, u.width() - debug_w - whats_new_w - 8., 2., whats_new_w, 38.), tr("What’s new"), Some(Icon::Sparkles), false) {
+                    this.news = Some(updater::News::default());
+                }
+                if pill(ui, "copy-debug-info", sub(u, u.width() - debug_w, 2., debug_w, 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
                     this.v.copy_debug_info = true
                 }
                 setting_hint(ui, tr("For bug reports: this build, your system and how playback does. No account, file or song names."));

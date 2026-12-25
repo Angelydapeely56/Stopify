@@ -1056,15 +1056,15 @@ struct ImageEntry {
     born: f64,
     seen: u64,
     aspect: f32,
-    blur: ImageId,
+    blur: Option<ImageId>,
     light: f32,
     /// Loaded for another artwork quality, and not asked for since.
     old: bool,
 }
 // Base RGBA surfaces, before GPU mipmaps, which add a third. Keep the memory
 // cache small; older covers reload quickly from the on-disk cover cache.
-const ART_BUDGET: usize = 40 * 1024 * 1024;
-const MAX_ART_IMAGES: usize = 64;
+const ART_BUDGET: usize = 32 * 1024 * 1024;
+const MAX_ART_IMAGES: usize = 48;
 const MAX_PENDING_ART: usize = 32;
 /// Covers are kept no larger than this until one is shown larger. A power of two, because older
 /// GPUs round textures with mipmaps up to one: 640 pixels take as much memory as 1024.
@@ -1182,7 +1182,9 @@ impl Art {
     pub fn clear(&mut self, ctx: &mut Context) {
         for (_, e) in self.images.drain() {
             ctx.remove_image(e.id);
-            ctx.remove_image(e.blur)
+            if let Some(blur) = e.blur {
+                ctx.remove_image(blur);
+            }
         }
         *self = Self::default();
     }
@@ -1195,8 +1197,7 @@ impl Art {
                 .filter(|(_, e)| {
                     (full || e.old)
                         && ctx.frame.saturating_sub(e.seen) > 1
-                        && Some(e.blur) != self.wall
-                        && Some(e.blur) != self.previous
+                        && e.blur.is_none_or(|b| Some(b) != self.wall && Some(b) != self.previous)
                 })
                 .min_by_key(|(_, e)| e.seen)
                 .map(|(key, _)| key.clone())
@@ -1206,7 +1207,9 @@ impl Art {
             let e = self.images.remove(&key).unwrap();
             self.bytes -= e.bytes;
             ctx.remove_image(e.id);
-            ctx.remove_image(e.blur);
+            if let Some(blur) = e.blur {
+                ctx.remove_image(blur);
+            }
         }
     }
     pub fn insert(
@@ -1235,9 +1238,9 @@ impl Art {
                 return ctx.request_repaint();
             }
         };
-        // Nothing there is blurred, and one pixel stands in for the backdrop.
-        let backdrop = if css::spotify() { vec![0; 4] } else { backdrop };
-        let size = bytes.len() + backdrop.len();
+        // Spotify skin never draws blurred backdrops, so skip allocating a GPU texture for them.
+        let flat = css::spotify() || backdrop.len() <= 4;
+        let size = bytes.len() + if flat { 0 } else { backdrop.len() };
         self.failed.remove(&u);
         if let Some(e) = self.images.get_mut(&u) {
             // The same picture in full. Its backdrop may be the wallpaper right now, and stays.
@@ -1261,14 +1264,19 @@ impl Art {
         } else {
             ctx.time
         };
-        let light = brightest(&backdrop);
-        let edge = (backdrop.len() as f32 / 4.).sqrt() as u32;
+        let (blur, light) = if flat {
+            (None, 0.)
+        } else {
+            let light = brightest(&backdrop);
+            let edge = (backdrop.len() as f32 / 4.).sqrt() as u32;
+            (Some(ctx.add_image(edge, edge, backdrop)), light)
+        };
         self.bytes += size;
         self.images.insert(
             u,
             ImageEntry {
                 bytes: size,
-                blur: ctx.add_image(edge, edge, backdrop),
+                blur,
                 id: ctx.add_image(w, h, bytes),
                 avg,
                 born,
@@ -1285,7 +1293,7 @@ impl Art {
     pub fn wallpaper(&mut self, ctx: &mut Context, art: Option<&ImageSet>, g: ImageId, color: u32, light: f32) {
         let id = art.and_then(|art| {
             urls(art).find_map(|u| {
-                self.images.get_mut(&*u).map(|e| {
+                self.images.get_mut(&*u).and_then(|e| {
                     e.seen = ctx.frame;
                     e.blur
                 })
@@ -1360,7 +1368,7 @@ impl Art {
                 );
                 drop(p);
                 // Bright covers get a second veil, as strong as grey text needs, that moves with the crossfade.
-                let bright = self.images.values().filter(|e| Some(e.blur) == self.wall).map(|e| e.light).fold(0., f32::max);
+                let bright = self.images.values().filter(|e| e.blur == self.wall).map(|e| e.light).fold(0., f32::max);
                 let bright = ctx.animate(Id::new("wall-light"), bright, Tuning::SMOOTH);
                 let veil = |kept: f32| {
                     Color::hex(0x080714)
@@ -1818,7 +1826,7 @@ mod tests {
             let image = (1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4]);
             art.insert(&mut ctx, key.into(), Ok(image));
         }
-        art.wall = Some(art.images["wall"].blur);
+        art.wall = art.images["wall"].blur;
         ctx.frame += 3;
         art.images.get_mut("visible").unwrap().seen = ctx.frame - 1;
         art.images.get_mut("old").unwrap().bytes += ART_BUDGET;

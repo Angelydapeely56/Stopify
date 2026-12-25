@@ -152,7 +152,7 @@ fn storage_outlives_a_run_and_has_an_end() {
     let file = b.storage.clone();
     drop(b);
     assert_eq!(std::fs::read_to_string(file).unwrap(), r#"{"a":"5"}"#);
-    let b = start_in(&dir, "alert(Spicetify.LocalStorage.get('a') + Spicetify.LocalStorage.get('b')); localStorage.setItem('big', 'x'.repeat(2e6))");
+    let b = start_in(&dir, "alert(Spicetify.LocalStorage.get('a') + Spicetify.LocalStorage.get('b')); localStorage.setItem('big', 'x'.repeat(9e6))");
     assert_eq!(b.said(), "5null");
     assert!(b.end().contains("storage of this extension is full"));
 }
@@ -239,8 +239,8 @@ async fn the_internet_needs_permission() {
     let Call::Fetch(request) = b.next() else { panic!() };
     let meta = Meta::parse("a.js", "");
     all.runs.push(Run {
-        id: 7, file: "a.js".into(), name: meta.name, code: "".into(), network: false, handle: Some(b.handle), error: None, buttons: vec![], keys: vec![], menu_items: 0,
-        colors: Default::default(), fetching: Default::default(), said: None,
+        id: 7, file: "a.js".into(), name: meta.name, code: "".into(), network: false, library: false, playlists: false, handle: Some(b.handle), error: None, buttons: vec![], keys: vec![], menu_items: 0,
+        settings: vec![], colors: Default::default(), fetching: Default::default(), said: None,
     });
     all.fetch(7, request);
     let Call::Notify { text, .. } = b.calls.recv_timeout(Duration::from_secs(20)).unwrap().1 else { panic!() };
@@ -314,4 +314,144 @@ fn colors_of_extensions_are_on_top() {
     css::set_added(Default::default());
     assert_eq!(css::active().accent, Some(Color::hex(0xff)));
     css::set_active(Default::default());
+}
+
+#[test]
+fn permissions_parse_and_autodetect() {
+    let m = Meta::parse("a.js", "// @permission network, library\n1");
+    assert_eq!((m.network, m.library, m.playlists), (true, true, false));
+    let m = Meta::parse("b.js", "// @permission playlists\n1");
+    assert_eq!((m.network, m.library, m.playlists), (false, true, true), "playlists implies library");
+    let m = Meta::parse("c.js", "Spicetify.Platform.PlaylistAPI.getContents('spotify:playlist:1')");
+    assert_eq!((m.network, m.library, m.playlists), (false, true, false));
+    let m = Meta::parse("d.js", "Spicetify.Platform.PlaylistAPI.add('spotify:playlist:1', ['spotify:track:1'])");
+    assert_eq!((m.network, m.library, m.playlists), (false, true, true));
+    let m = Meta::parse("e.js", "// @permission none\nSpicetify.Platform.PlaylistAPI.add('x', [])");
+    assert_eq!((m.network, m.library, m.playlists), (false, false, false));
+    let granted = Enabled { file: "d.js".into(), network: false, library: true, playlists: false };
+    assert!(Meta::parse("d.js", "// @permission playlists\n1").needs_more(&granted));
+}
+
+#[test]
+fn js_web_polyfills_work() {
+    let b = start(r#"
+        const u = new URL("https://example.com:8443/a/b?x=1&y=hello+world#top");
+        u.searchParams.set("z", "42");
+        const clone = structuredClone({ a: [1, 2], d: new Date(1000), s: new Set(["ok"]) });
+        const ac = new AbortController();
+        let aborted = false;
+        ac.signal.addEventListener("abort", () => { aborted = true; }, { once: true });
+        ac.abort();
+        const b64 = atob(btoa("Stopify!"));
+        alert([u.hostname, u.port, u.searchParams.get("y"), u.searchParams.get("z"), clone.d.getTime(), clone.s.has("ok"), aborted, ac.signal.reason.name, b64].join("|"));
+    "#);
+    assert_eq!(b.said(), "example.com|8443|hello world|42|1000|true|true|AbortError|Stopify!");
+}
+
+#[test]
+fn playlist_rootlist_library_and_catalog_calls_bridge() {
+    let b = start(r#"
+        Spicetify.Platform.RootlistAPI.getContents();
+        Spicetify.Platform.RootlistAPI.createPlaylist("Rock", { before: "start", description: "Loud", public: false });
+        Spicetify.Platform.PlaylistAPI.getContents("spotify:playlist:abc", { offset: 10, limit: 50 });
+        Spicetify.Platform.PlaylistAPI.add("spotify:playlist:abc", ["spotify:track:1"], { after: "end" });
+        Spicetify.Platform.PlaylistAPI.remove("spotify:playlist:abc", [{ uri: "spotify:track:1", uid: "" }]);
+        Spicetify.Platform.LibraryAPI.getTracks({ offset: 0, limit: 20, sort: { field: "ADDED_AT", order: "DESC" } });
+        Spicetify.Platform.LibraryAPI.contains("spotify:track:1", "spotify:track:2");
+        Stopify.catalog.getArtist("spotify:artist:xyz");
+        Stopify.catalog.getAlbum("spotify:album:xyz");
+        Stopify.catalog.getTempos(["spotify:track:1"]);
+    "#);
+    assert!(matches!(b.next(), Call::RootlistContents { .. }));
+    assert!(matches!(
+        b.next(),
+        Call::CreatePlaylist { name, description, public, position, anchor, .. }
+            if name == "Rock" && description.as_deref() == Some("Loud") && public == Some(false) && position.as_deref() == Some("before") && anchor.as_deref() == Some("start")
+    ));
+    assert!(matches!(
+        b.next(),
+        Call::PlaylistContents { uri, offset: 10, limit: 50, .. } if uri == "spotify:playlist:abc"
+    ));
+    assert!(matches!(
+        b.next(),
+        Call::PlaylistAdd { uri, uris, position, anchor, .. }
+            if uri == "spotify:playlist:abc" && uris == ["spotify:track:1"] && position.as_deref() == Some("after") && anchor.as_deref() == Some("end")
+    ));
+    assert!(matches!(
+        b.next(),
+        Call::PlaylistRemove { uri, items, .. }
+            if uri == "spotify:playlist:abc" && items.len() == 1 && items[0].uri == "spotify:track:1" && items[0].uid.is_empty()
+    ));
+    assert!(matches!(
+        b.next(),
+        Call::LibraryTracks { offset: 0, limit: 20, sort_field, sort_order, .. }
+            if sort_field.as_deref() == Some("ADDED_AT") && sort_order.as_deref() == Some("DESC")
+    ));
+    assert!(matches!(
+        b.next(),
+        Call::LibraryContains { uris, .. } if uris == ["spotify:track:1", "spotify:track:2"]
+    ));
+    assert!(matches!(b.next(), Call::CatalogArtist { uri, .. } if uri == "spotify:artist:xyz"));
+    assert!(matches!(b.next(), Call::CatalogAlbum { uri, .. } if uri == "spotify:album:xyz"));
+    assert!(matches!(b.next(), Call::CatalogTempos { uris, .. } if uris == ["spotify:track:1"]));
+}
+
+#[test]
+fn library_and_playlist_events_reach_listeners() {
+    let b = start(r#"
+        Spicetify.Platform.LibraryAPI.getEvents().addListener("operation_complete", (e) => alert("lib:" + e.data.operation + ":" + e.data.uris.join(",")));
+        Spicetify.Platform.CurationAPI.getEvents().addListener("operation_complete", (e) => alert("cur:" + e.data.curatedItemUri + ":" + e.data.addedCurationContextUris.length));
+        Spicetify.Platform.PlaylistAPI.getEvents().addListener("operation_complete", (e) => alert("pl:" + e.data.uri + ":" + e.data.operation));
+    "#);
+    b.handle.send(&json!({ "type": "library_event", "operation": "add", "uris": ["spotify:track:1"] }));
+    assert_eq!(b.said(), "lib:add:spotify:track:1");
+    assert_eq!(b.said(), "cur:spotify:track:1:1");
+    b.handle.send(&json!({ "type": "playlist_event", "uri": "spotify:playlist:p", "operation": "add", "uris": ["spotify:track:1"] }));
+    assert_eq!(b.said(), "pl:spotify:playlist:p:add");
+}
+
+#[test]
+fn native_settings_and_interactive_modals_roundtrip() {
+    let dir = temp();
+    let b = start_in(&dir, r#"
+        const cur = Stopify.settings.define([
+            { id: "auto", type: "toggle", label: "Auto sort", default: true },
+            { id: "status", type: "info", label: "Status", text: "Idle" },
+            { id: "scan", type: "button", label: "Scan now", icon: "Sparkles" },
+        ]);
+        Stopify.settings.onChange((k, v) => alert("chg:" + k + "=" + v));
+        Stopify.settings.onAction((id) => {
+            Stopify.settings.setInfo("status", "Running");
+            Stopify.ui.showModal({
+                title: "Organizer",
+                text: "Done",
+                progress: 0.5,
+                sections: [{ heading: "Genres", items: ["Rock: 5"] }],
+                buttons: [{ id: "apply", label: "Apply", primary: true, onClick: () => alert("applied") }],
+            });
+            alert("act:" + id + ":" + cur.auto);
+        });
+    "#);
+    let Call::SettingsSchema { fields } = b.next() else { panic!() };
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[0].kind, SettingKind::Toggle);
+    assert_eq!(fields[0].value, json!(true));
+    b.handle.send(&json!({ "type": "settings_change", "id": "auto", "value": false }));
+    assert_eq!(b.said(), "chg:auto=false");
+    b.handle.send(&json!({ "type": "settings_action", "id": "scan" }));
+    assert!(matches!(b.next(), Call::SettingsValue { id, value } if id == "status" && value == json!("Running")));
+    let Call::Modal { title, sections, buttons, progress, .. } = b.next() else { panic!() };
+    assert_eq!((title.as_str(), sections.len(), buttons.len(), progress), ("Organizer", 1, 1, Some(0.5)));
+    assert_eq!(b.said(), "act:scan:true");
+    b.handle.send(&json!({ "type": "modal_action", "id": "apply" }));
+    assert_eq!(b.said(), "applied");
+    drop(b);
+    // Persisted setting survives restart.
+    let b2 = start_in(&dir, r#"
+        const cur = Stopify.settings.define([{ id: "auto", type: "toggle", label: "Auto sort", default: true }]);
+        alert("after:" + cur.auto);
+    "#);
+    let Call::SettingsSchema { fields } = b2.next() else { panic!() };
+    assert_eq!(fields[0].value, json!(false));
+    assert_eq!(b2.said(), "after:false");
 }

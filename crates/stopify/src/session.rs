@@ -547,6 +547,44 @@ impl Desk {
         self.write_interface(&extras_path());
     }
 
+    /// Saves only the current playback position on a background thread so periodic ticks never
+    /// stall the UI thread or rewrite `interface.json` unnecessarily.
+    fn save_position_async(&mut self) {
+        if cfg!(test) {
+            return;
+        }
+        let a = &self.local;
+        let Some(t) = a.now_playing.as_ref().filter(|t| t.narration.is_none()) else {
+            return;
+        };
+        let p = &mut self.prefs;
+        if self.v.snapshot_ready {
+            p.volume = a.volume;
+            if a.context_uri != stopify_core::dj::URI {
+                p.shuffle = a.shuffle;
+                p.auto_advance = a.auto_advance;
+                p.repeat = format!("{:?}", a.repeat).to_lowercase();
+            }
+        }
+        if !self.jobs.user.is_empty() {
+            p.last_account = self.jobs.user.clone();
+        }
+        p.last_track_uri = t.uri.clone();
+        p.last_context_uri = if a.context_uri == stopify_core::dj::URI {
+            t.uri.clone()
+        } else {
+            a.context_uri.clone()
+        };
+        p.last_context_label = a.context_label.clone();
+        p.last_position_ms = if a.position_ms >= a.duration_ms {
+            0
+        } else {
+            a.position_ms
+        };
+        let snapshot = p.clone();
+        tokio::task::spawn_blocking(move || user_data::save_preferences(&snapshot));
+    }
+
     fn write_interface(&self, path: &std::path::Path) {
         if let Ok(bytes) = serde_json::to_vec(&self.extra) {
             let tmp = path.with_extension("tmp");
@@ -864,6 +902,73 @@ impl Desk {
                 Some(Icon::Info),
                 tr("This link isn’t available in the catalog"),
             )
+        }
+    }
+
+    /// Opens the album of `t` directly (used when clicking the cover in Song Details).
+    pub fn open_song_album(&mut self, t: &Track) -> bool {
+        if t.narration.is_some() || local_files::is_local_uri(&t.uri) {
+            return false;
+        }
+        let Some(album) = t.album.as_ref().filter(|a| a.uri.starts_with("spotify:album:")) else {
+            return false;
+        };
+        self.v.expanded = false;
+        self.v.fullscreen = false;
+        self.v.open_song_release = None;
+        self.go(Route::item(&album.uri));
+        true
+    }
+
+    /// Opens the album of `t` when it has multiple tracks, or the solo song page when it is a
+    /// single-track release (or has no album).
+    pub fn open_song_release(&mut self, t: &Track) -> bool {
+        if t.narration.is_some() || local_files::is_local_uri(&t.uri) {
+            return false;
+        }
+        self.v.expanded = false;
+        self.v.fullscreen = false;
+        let track_route = Route::link(&t.uri);
+        if let Some(album) = t.album.as_ref().filter(|a| a.uri.starts_with("spotify:album:")) {
+            let album_route = Route::item(&album.uri);
+            if let Some(Page::Album(a)) = self.pages.get(&album_route).map(AsRef::as_ref) {
+                self.v.open_song_release = None;
+                if a.tracks.len() <= 1 {
+                    if let Some(tr) = track_route {
+                        self.go(tr);
+                        return true;
+                    }
+                }
+                self.go(album_route);
+                return true;
+            }
+            self.v.open_song_release = track_route.map(|tr| (album_route.clone(), tr));
+            self.go(album_route);
+            return true;
+        }
+        if let Some(tr) = track_route {
+            self.v.open_song_release = None;
+            self.go(tr);
+            return true;
+        }
+        false
+    }
+
+    /// When an album opened from a song title finishes loading with only 1 track, redirect to the
+    /// solo track page without adding an extra history entry.
+    fn check_song_release_redirect(&mut self, route: &Route, page: &Page) -> Option<Route> {
+        let matches = self
+            .v
+            .open_song_release
+            .as_ref()
+            .is_some_and(|(album_route, _)| album_route == route && self.route == *route);
+        if !matches {
+            return None;
+        }
+        let (_, track_route) = self.v.open_song_release.take()?;
+        match page {
+            Page::Album(album) if album.tracks.len() <= 1 => Some(track_route),
+            _ => None,
         }
     }
     /// Moves a list that starts to play to the front of Recents.
@@ -1765,10 +1870,14 @@ impl Desk {
                     self.arrives(ctx.time, &r);
                     self.v.stale.insert(r.clone());
                     let library = matches!(r, Route::Library(_));
+                    let redirect = self.check_song_release_redirect(&r, &page);
                     self.pages.insert(r, Arc::new(page));
                     if library {
                         self.v.found = Default::default();
                         self.mark_played()
+                    }
+                    if let Some(track_route) = redirect {
+                        self.switch(track_route);
                     }
                     ctx.request_repaint();
                 }
@@ -1811,7 +1920,7 @@ impl Desk {
                                     self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect()
                                 }
                             }
-                            if self.pages.len() > 20 {
+                            if self.pages.len() > 12 {
                                 self.pages.retain(|k, _| {
                                     *k == self.route
                                         || *k == Route::Profile
@@ -1848,12 +1957,16 @@ impl Desk {
                             }
                             // A search shows folders too, so any of them can change it.
                             let (library, any) = (r == Route::library(), matches!(r, Route::Library(_)));
+                            let redirect = self.check_song_release_redirect(&r, p.as_ref());
                             self.pages.insert(r, p);
                             if any {
                                 self.v.found = Default::default()
                             }
                             if library {
                                 self.mark_played()
+                            }
+                            if let Some(track_route) = redirect {
+                                self.switch(track_route);
                             }
                         }
                         Err(e) => {
@@ -2015,6 +2128,9 @@ impl Desk {
                     }
                 }
                 Event::ExtensionTracks(run, id, tracks, to) => self.extension_tracks(run, id, tracks, to),
+                Event::ExtensionReply(run, id, outcome) => self.extension_reply(run, id, outcome),
+                Event::PickedExtension(Some(path)) => self.install_extension(ctx, std::path::Path::new(&path)),
+                Event::PickedExtension(None) => (),
                 Event::DownloadProgress(uri, title, done, total) => {
                     self.download_progress(ctx, &uri, &title, done, total);
                 }
@@ -2094,8 +2210,8 @@ impl Desk {
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }
-        if ctx.time - self.v.saved_at > 6. && self.local.is_playing() {
-            self.save();
+        if ctx.time - self.v.saved_at > 15. && self.local.is_playing() {
+            self.save_position_async();
             self.v.saved_at = ctx.time
         }
         // What `Jobs` load wakes the window by itself.

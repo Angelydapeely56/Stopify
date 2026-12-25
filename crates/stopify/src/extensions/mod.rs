@@ -1,12 +1,15 @@
 //! JavaScript extensions with an interface like Spicetify's. `README.md` next to this file tells
-//! listeners how to write one, `api.js` is what the extensions see, and [`engine`] runs them.
+//! listeners how to write one, `api.js` is what the extensions see, [`engine`] runs them, and
+//! [`bridge`] handles capability-gated Spotify library, playlist, and catalog calls.
 use super::*;
-pub use engine::Place;
+pub use bridge::{execute as execute_api, ApiOutcome, ApiRequest, ChangeNotice};
+pub use engine::{ModalButton, ModalSection, Place, SettingField, SettingKind};
 use engine::{Button, Call, Handle, MenuItem, Start};
 use rust_glass::{context::Waker, input::Modifiers};
 use serde_json::{json, Value};
 use std::time::SystemTime;
 
+mod bridge;
 mod engine;
 
 const README: &str = include_str!("README.md");
@@ -29,6 +32,12 @@ pub struct Enabled {
     /// Whether it asked for the internet when it was turned on.
     #[serde(default)]
     pub network: bool,
+    /// Whether it asked to read the library, Liked Songs, playlists, or catalog metadata.
+    #[serde(default)]
+    pub library: bool,
+    /// Whether it asked to create or edit playlists, folders, or Liked Songs.
+    #[serde(default)]
+    pub playlists: bool,
 }
 
 /// What a file says about itself, in comments at its top.
@@ -39,6 +48,8 @@ pub struct Meta {
     pub version: String,
     pub author: String,
     pub network: bool,
+    pub library: bool,
+    pub playlists: bool,
 }
 impl Meta {
     /// Reads `// @name …`, and `// NAME: …` as in the extensions of Spicetify.
@@ -47,15 +58,31 @@ impl Meta {
         let mut asked = false;
         for line in code.lines().take(60) {
             let line = line.trim().trim_start_matches(['/', '*', ' ', '\t']);
-            let Some((key, value)) = line.strip_prefix('@').and_then(|l| l.split_once(char::is_whitespace)).or_else(|| line.split_once(": ").filter(|l| l.0.chars().all(|c| c.is_ascii_uppercase()))) else { continue };
+            let Some((key, value)) = line
+                .strip_prefix('@')
+                .and_then(|l| l.split_once(char::is_whitespace))
+                .or_else(|| line.split_once(": ").filter(|l| l.0.chars().all(|c| c.is_ascii_uppercase())))
+            else {
+                continue;
+            };
             let slot = match key.to_ascii_lowercase().as_str() {
                 "name" => &mut meta.name,
                 "description" => &mut meta.description,
                 "version" => &mut meta.version,
                 "author" => &mut meta.author,
-                "permission" => {
+                "permission" | "permissions" => {
                     asked = true;
-                    meta.network |= value.trim() == "network";
+                    for token in value.split(|c: char| c == ',' || c.is_whitespace()) {
+                        match token.trim().to_ascii_lowercase().as_str() {
+                            "network" => meta.network = true,
+                            "library" => meta.library = true,
+                            "playlists" | "playlist" => {
+                                meta.playlists = true;
+                                meta.library = true;
+                            }
+                            _ => (),
+                        }
+                    }
                     continue;
                 }
                 _ => continue,
@@ -68,8 +95,60 @@ impl Meta {
             meta.name = file.trim_end_matches(".js").to_owned()
         }
         // Those written for Spicetify do not know that they have to ask.
-        meta.network |= !asked && (code.contains("fetch(") || code.contains("CosmosAsync"));
+        if !asked {
+            meta.network |= code.contains("fetch(") || code.contains("CosmosAsync");
+            let uses_library_api = [
+                "PlaylistAPI",
+                "RootlistAPI",
+                "LibraryAPI",
+                "CurationAPI",
+                "Stopify.playlists",
+                "Stopify.library",
+                "Stopify.catalog",
+            ]
+            .iter()
+            .any(|needle| code.contains(needle));
+            let writes_playlists = uses_library_api
+                && [
+                    "createPlaylist",
+                    "createFolder",
+                    "renameFolder",
+                    "updateDetails",
+                    ".add(",
+                    ".remove(",
+                    ".move(",
+                    ".create(",
+                    ".delete(",
+                    ".like(",
+                    ".unlike(",
+                ]
+                .iter()
+                .any(|needle| code.contains(needle));
+            meta.library |= uses_library_api;
+            meta.playlists |= writes_playlists;
+        }
+        if meta.playlists {
+            meta.library = true;
+        }
         meta
+    }
+    /// Whether the file now asks for a permission not granted when it was turned on.
+    fn needs_more(&self, granted: &Enabled) -> bool {
+        (self.network && !granted.network)
+            || (self.library && !granted.library)
+            || (self.playlists && !granted.playlists)
+    }
+    fn permission_labels(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.network {
+            out.push("Internet");
+        }
+        if self.playlists {
+            out.push("Playlists & Library");
+        } else if self.library {
+            out.push("Library (read)");
+        }
+        out
     }
 }
 /// One line without markup, `most` characters long.
@@ -137,11 +216,14 @@ struct Run {
     name: String,
     code: Arc<str>,
     network: bool,
+    library: bool,
+    playlists: bool,
     handle: Option<Handle>,
     error: Option<String>,
     buttons: Vec<Button>,
     keys: Vec<String>,
     menu_items: usize,
+    settings: Vec<SettingField>,
     colors: css::CustomTheme,
     fetching: Arc<std::sync::atomic::AtomicUsize>,
     said: Option<Instant>,
@@ -157,7 +239,18 @@ impl Run {
 struct Told {
     state: Value,
     playing: bool,
+    loading: bool,
     position: u64,
+    duration: u64,
+    serial: u64,
+    shuffle: bool,
+    repeat: u8,
+    volume_bits: u32,
+    liked: bool,
+    page: String,
+    item_uri: String,
+    item_color: Option<u32>,
+    context_uri: String,
     at: Instant,
     queue: *const Vec<stopify_player::UpcomingItem>,
 }
@@ -183,12 +276,25 @@ pub struct Extensions {
     scanning: Option<mpsc::Receiver<(Vec<Found>, Seen)>>,
     seen: Seen,
     http: Option<reqwest::Client>,
+    /// Which extension cards are expanded in Settings → Extensions.
+    expanded: HashSet<String>,
 }
 impl Default for Extensions {
     fn default() -> Self {
         Self {
-            list: Vec::new(), runs: Vec::new(), calls: mpsc::channel(), later: Vec::new(), waker: None, last: 0, told: None,
-            menu: None, scanned: None, scanning: None, seen: Seen::new(), http: None,
+            list: Vec::new(),
+            runs: Vec::new(),
+            calls: mpsc::channel(),
+            later: Vec::new(),
+            waker: None,
+            last: 0,
+            told: None,
+            menu: None,
+            scanned: None,
+            scanning: None,
+            seen: Seen::new(),
+            http: None,
+            expanded: HashSet::new(),
         }
     }
 }
@@ -206,9 +312,86 @@ impl Extensions {
     fn run(&mut self, id: u64) -> Option<&mut Run> {
         self.runs.iter_mut().find(|r| r.id == id)
     }
-    /// Why it does not work, or what went wrong last.
-    pub fn error(&self, file: &str) -> Option<&str> {
-        self.runs.iter().find(|r| r.file == file)?.error.as_deref()
+    pub fn reload(&mut self, file: &str) {
+        self.runs.retain(|r| r.file != file);
+        self.scanned = None;
+    }
+    pub fn reload_all(&mut self) {
+        self.runs.clear();
+        self.scanned = None;
+        css::set_added(Default::default());
+    }
+    pub fn clear_storage(&mut self, file: &str) {
+        // Stop first so its thread flushes before we remove the file.
+        self.runs.retain(|r| r.file != file);
+        let _ = std::fs::remove_file(data_folder().join(format!("{file}.json")));
+        self.scanned = None;
+    }
+    pub fn remove_file(&mut self, file: &str) -> std::io::Result<()> {
+        if file.contains(['/', '\\']) || file == "." || file == ".." {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        }
+        self.runs.retain(|r| r.file != file);
+        let path = folder().join(file);
+        if path.is_file() {
+            std::fs::remove_file(path)?;
+        }
+        self.scanned = None;
+        Ok(())
+    }
+    pub fn read_log(&self, file: &str) -> String {
+        let path = data_folder().join(format!("{file}.log"));
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return "No log output yet.".into();
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return "No log output yet.".into();
+        }
+        // Keep the last ~16 KB so very verbose logs still open fast.
+        if trimmed.len() <= 16_000 {
+            trimmed.to_owned()
+        } else {
+            let start = trimmed.len() - 16_000;
+            let cut = trimmed.ceil_char_boundary(start);
+            format!("…\n{}", &trimmed[cut..])
+        }
+    }
+    pub fn notify_change(&self, notice: &ChangeNotice) {
+        let event = match notice {
+            ChangeNotice::Library { add, uris } => json!({
+                "type": "library_event",
+                "operation": if *add { "add" } else { "remove" },
+                "uris": uris,
+            }),
+            ChangeNotice::Playlist { uri, operation, uris } => json!({
+                "type": "playlist_event",
+                "uri": uri,
+                "operation": operation,
+                "uris": uris,
+            }),
+        };
+        for r in self.runs.iter().filter(|r| r.library || r.playlists) {
+            r.send(event.clone());
+        }
+    }
+    pub fn press_modal(&self, run: u64, id: &str) {
+        if let Some(r) = self.runs.iter().find(|r| r.id == run) {
+            r.send(json!({ "type": "modal_action", "id": id }))
+        }
+    }
+    pub fn send_setting_change(&mut self, run: u64, id: &str, value: Value) {
+        if let Some(r) = self.run(run) {
+            if let Some(field) = r.settings.iter_mut().find(|f| f.id == id) {
+                field.value = value.clone();
+            }
+            r.send(json!({ "type": "settings_change", "id": id, "value": value }));
+        }
+    }
+    pub fn send_setting_action(&self, run: u64, id: &str) {
+        if let Some(r) = self.runs.iter().find(|r| r.id == run) {
+            r.send(json!({ "type": "settings_action", "id": id }));
+        }
     }
     pub fn buttons(&self) -> Vec<Shown> {
         let all = self.runs.iter().flat_map(|r| r.buttons.iter().map(move |b| (r, b)));
@@ -299,7 +482,10 @@ impl Extensions {
     fn follow(&mut self, enabled: &[Enabled]) {
         let list = &self.list;
         self.runs.retain(|r| {
-            enabled.iter().any(|e| e.file == r.file && e.network == r.network) && list.iter().any(|f| f.file == r.file && f.code == r.code)
+            enabled
+                .iter()
+                .any(|e| e.file == r.file && e.network == r.network && e.library == r.library && e.playlists == r.playlists)
+                && list.iter().any(|f| f.file == r.file && f.code == r.code)
         });
         for e in enabled {
             if self.runs.iter().any(|r| r.file == e.file) {
@@ -335,11 +521,14 @@ impl Extensions {
                 name: f.meta.name.clone(),
                 code: f.code.clone(),
                 network: e.network,
+                library: e.library,
+                playlists: e.playlists,
                 handle: handle.ok(),
                 error,
                 buttons: Vec::new(),
                 keys: Vec::new(),
                 menu_items: 0,
+                settings: Vec::new(),
                 colors: Default::default(),
                 fetching: Default::default(),
                 said: None,
@@ -556,39 +745,72 @@ impl Desk {
     }
     fn tell_extensions(&mut self, audio: &PlayerState) {
         let liked = audio.now_playing.as_ref().is_some_and(|t| self.saved(&t.uri));
-        let item = audio.now_playing.as_ref().map(|t| song(t, self.art.color(&t.art)));
         let page = match &self.route {
             Route::Item(u, _) if u == LIKED => "spotify:collection:tracks",
             r => r.uri(),
         };
         let playing = audio.is_playing();
-        let state = json!({
-            "playing": playing,
-            "loading": audio.audio_loading,
-            "position": audio.position_ms,
-            "duration": audio.duration_ms,
-            "serial": audio.playback_generation,
-            "shuffle": audio.shuffle,
-            "repeat": match audio.repeat { RepeatMode::Off => 0, RepeatMode::Context => 1, RepeatMode::Track => 2 },
-            "volume": audio.volume,
-            "liked": liked,
-            "page": page,
-            "item": item,
-            "context": { "uri": audio.context_uri, "name": audio.context_label },
-        });
+        let repeat = match audio.repeat { RepeatMode::Off => 0, RepeatMode::Context => 1, RepeatMode::Track => 2 };
+        let volume_bits = audio.volume.to_bits();
+        let item_uri = audio.now_playing.as_ref().map_or("", |t| t.uri.as_str());
+        let item_color = audio.now_playing.as_ref().and_then(|t| t.color.or_else(|| self.art.color(&t.art)));
         let queue = Arc::as_ptr(&audio.upcoming);
         let old = self.extensions.told.as_ref();
+        // Fast scalar comparison avoids allocating JSON every frame when nothing changed.
         let same = old.is_some_and(|t| {
             let expected = t.position + if t.playing { t.at.elapsed().as_millis() as u64 } else { 0 };
-            let (Some(a), Some(b)) = (t.state.as_object(), state.as_object()) else { return false };
-            a.iter().all(|(k, v)| k == "position" || b.get(k) == Some(v)) && expected.abs_diff(audio.position_ms) < 600
+            t.playing == playing
+                && t.loading == audio.audio_loading
+                && t.duration == audio.duration_ms
+                && t.serial == audio.playback_generation
+                && t.shuffle == audio.shuffle
+                && t.repeat == repeat
+                && t.volume_bits == volume_bits
+                && t.liked == liked
+                && t.page == page
+                && t.item_uri == item_uri
+                && t.item_color == item_color
+                && t.context_uri == audio.context_uri
+                && expected.abs_diff(audio.position_ms) < 600
         });
         let known = old.map_or(std::ptr::null(), |t| t.queue);
         if !same {
+            let item = audio.now_playing.as_ref().map(|t| song(t, item_color));
+            let state = json!({
+                "playing": playing,
+                "loading": audio.audio_loading,
+                "position": audio.position_ms,
+                "duration": audio.duration_ms,
+                "serial": audio.playback_generation,
+                "shuffle": audio.shuffle,
+                "repeat": repeat,
+                "volume": audio.volume,
+                "liked": liked,
+                "page": page,
+                "item": item,
+                "context": { "uri": audio.context_uri, "name": audio.context_label },
+            });
             for r in &self.extensions.runs {
                 r.send(json!({ "type": "state", "state": state }))
             }
-            self.extensions.told = Some(Told { state, playing, position: audio.position_ms, at: Instant::now(), queue: known })
+            self.extensions.told = Some(Told {
+                state,
+                playing,
+                loading: audio.audio_loading,
+                position: audio.position_ms,
+                duration: audio.duration_ms,
+                serial: audio.playback_generation,
+                shuffle: audio.shuffle,
+                repeat,
+                volume_bits,
+                liked,
+                page: page.to_owned(),
+                item_uri: item_uri.to_owned(),
+                item_color,
+                context_uri: audio.context_uri.clone(),
+                at: Instant::now(),
+                queue: known,
+            })
         }
         if known != queue && !self.extensions.runs.is_empty() {
             let items: Vec<Value> = audio.upcoming.iter().take(QUEUE).map(|i| song(&i.track, None)).collect();
@@ -600,6 +822,22 @@ impl Desk {
             }
         }
     }
+    fn dispatch_api(&mut self, run: u64, id: u64, needs_write: bool, req: ApiRequest) {
+        let Some(r) = self.extensions.runs.iter().find(|r| r.id == run) else { return };
+        let allowed = if needs_write { r.playlists } else { r.library || r.playlists };
+        if !allowed {
+            let perm = if needs_write { "playlists" } else { "library" };
+            self.extensions.reply(
+                run,
+                id,
+                Err(format!(
+                    "This extension does not have {perm} permission. Add \"// @permission {perm}\" to its top, then turn it off and on again."
+                )),
+            );
+            return;
+        }
+        self.jobs.extension_api(run, id, req);
+    }
     fn extension_call(&mut self, ctx: Option<&mut Context>, run: u64, call: Call) {
         let Some(r) = self.extensions.run(run) else { return };
         if let Call::Over(end) = call {
@@ -608,6 +846,7 @@ impl Desk {
             r.buttons.clear();
             r.keys.clear();
             r.menu_items = 0;
+            r.settings.clear();
             r.colors = Default::default();
             if let Some(end) = end {
                 r.error = Some(end);
@@ -617,7 +856,17 @@ impl Desk {
             }
             return;
         }
-        let window = matches!(call, Call::Heart { .. } | Call::PlayUri { .. } | Call::Open { .. } | Call::Copy { .. } | Call::Modal { .. } | Call::CloseModal | Call::GoBack | Call::GoForward);
+        let window = matches!(
+            call,
+            Call::Heart { .. }
+                | Call::PlayUri { .. }
+                | Call::Open { .. }
+                | Call::Copy { .. }
+                | Call::Modal { .. }
+                | Call::CloseModal
+                | Call::GoBack
+                | Call::GoForward
+        );
         if window && ctx.is_none() {
             if self.extensions.later.len() < 50 {
                 self.extensions.later.push((run, call));
@@ -638,6 +887,15 @@ impl Desk {
             Call::RemoveButton { id } => r.buttons.retain(|b| b.id != id),
             Call::MenuItems { count } => r.menu_items = count,
             Call::Keys { keys } => r.keys = keys,
+            Call::SettingsSchema { mut fields } => {
+                fields.truncate(64);
+                r.settings = fields;
+            }
+            Call::SettingsValue { id, value } => {
+                if let Some(field) = r.settings.iter_mut().find(|f| f.id == id) {
+                    field.value = value;
+                }
+            }
             Call::Theme { colors } => {
                 let mut theme = css::from_vars(colors.iter());
                 // The play button follows, as it does in the themes of the app.
@@ -662,6 +920,65 @@ impl Desk {
                 }
             }
             Call::Fetch(request) => self.extensions.fetch(run, request),
+            Call::RootlistContents { id } => self.dispatch_api(run, id, false, ApiRequest::RootlistContents),
+            Call::CreatePlaylist { id, name, description, public, position, anchor } => {
+                self.dispatch_api(run, id, true, ApiRequest::CreatePlaylist { name, description, public, position, anchor })
+            }
+            Call::CreateFolder { id, name, position, anchor } => {
+                self.dispatch_api(run, id, true, ApiRequest::CreateFolder { name, position, anchor })
+            }
+            Call::RenameFolder { id, uri, name } => {
+                self.dispatch_api(run, id, true, ApiRequest::RenameFolder { uri, name })
+            }
+            Call::RemoveFromRootlist { id, uris } => {
+                self.dispatch_api(run, id, true, ApiRequest::RemoveFromRootlist { uris })
+            }
+            Call::MoveInRootlist { id, uris, position, anchor } => {
+                self.dispatch_api(run, id, true, ApiRequest::MoveInRootlist { uris, position, anchor })
+            }
+            Call::PlaylistContents { id, uri, offset, limit } => {
+                self.dispatch_api(run, id, false, ApiRequest::PlaylistContents { uri, offset, limit })
+            }
+            Call::PlaylistAdd { id, uri, uris, position, anchor } => {
+                self.dispatch_api(run, id, true, ApiRequest::PlaylistAdd { uri, uris, position, anchor })
+            }
+            Call::PlaylistRemove { id, uri, items } => {
+                self.dispatch_api(run, id, true, ApiRequest::PlaylistRemove { uri, items })
+            }
+            Call::PlaylistMove { id, uri, uids, position, anchor } => {
+                self.dispatch_api(run, id, true, ApiRequest::PlaylistMove { uri, uids, position, anchor })
+            }
+            Call::PlaylistUpdate { id, uri, name, description } => {
+                self.dispatch_api(run, id, true, ApiRequest::PlaylistUpdate { uri, name, description })
+            }
+            Call::PlaylistResync { id, uri } => {
+                self.dispatch_api(run, id, false, ApiRequest::PlaylistResync { uri })
+            }
+            Call::LibraryTracks { id, offset, limit, sort_field, sort_order } => {
+                self.dispatch_api(run, id, false, ApiRequest::LibraryTracks { offset, limit, sort_field, sort_order })
+            }
+            Call::LibraryContains { id, uris } => {
+                self.dispatch_api(run, id, false, ApiRequest::LibraryContains { uris })
+            }
+            Call::LibraryModify { id, uris, add } => {
+                self.dispatch_api(run, id, true, ApiRequest::LibraryModify { uris, add })
+            }
+            Call::CatalogTracks { id, uris } => {
+                self.dispatch_api(run, id, false, ApiRequest::CatalogTracks { uris })
+            }
+            Call::CatalogAlbum { id, uri } => {
+                self.dispatch_api(run, id, false, ApiRequest::CatalogAlbum { uri })
+            }
+            Call::CatalogArtist { id, uri } => {
+                self.dispatch_api(run, id, false, ApiRequest::CatalogArtist { uri })
+            }
+            Call::CatalogSearch { id, query, limit } => {
+                self.dispatch_api(run, id, false, ApiRequest::CatalogSearch { query, limit })
+            }
+            Call::CatalogTempos { id, uris } => {
+                self.dispatch_api(run, id, false, ApiRequest::CatalogTempos { uris })
+            }
+            Call::Profile { id } => self.dispatch_api(run, id, false, ApiRequest::Profile),
             Call::Play => {
                 if !self.audio.is_playing() {
                     self.toggle()
@@ -749,9 +1066,44 @@ impl Desk {
             Call::Copy { text } => ctx.copy_text(text),
             // Never over something the listener is in the middle of.
             Call::Modal { .. } if !matches!(self.v.menu, None | Some(menus::Menu::Message { .. })) => (),
-            Call::Modal { title, text } => {
+            Call::Modal { title, text, sections, buttons, progress } => {
                 let from = self.extensions.run(run).map(|r| r.name.clone()).unwrap_or_default();
-                self.popup(ctx, menus::Menu::Message { title: plain(&title, LABEL), from, body: strip_html(&text) })
+                let clean_sections: Vec<ModalSection> = sections
+                    .into_iter()
+                    .take(24)
+                    .map(|s| ModalSection {
+                        heading: plain(&s.heading, LABEL),
+                        text: strip_html(&s.text),
+                        items: s.items.into_iter().take(200).map(|i| plain(&i, 160)).collect(),
+                    })
+                    .collect();
+                let clean_buttons: Vec<ModalButton> = buttons
+                    .into_iter()
+                    .take(4)
+                    .map(|b| ModalButton {
+                        id: b.id,
+                        label: plain(&b.label, 40),
+                        primary: b.primary,
+                        danger: b.danger,
+                        disabled: b.disabled,
+                    })
+                    .collect();
+                let msg = menus::Menu::Message {
+                    run: Some(run),
+                    title: plain(&title, LABEL),
+                    from,
+                    body: strip_html(&text),
+                    sections: clean_sections,
+                    buttons: clean_buttons,
+                    progress: progress.map(|p| p.clamp(0., 1.)),
+                };
+                if matches!(self.v.menu, Some(menus::Menu::Message { run: Some(open_run), .. }) if open_run == run) {
+                    // Live update in-place without re-running open animation.
+                    self.v.menu = Some(msg);
+                    ctx.request_repaint();
+                } else {
+                    self.popup(ctx, msg);
+                }
             }
             Call::CloseModal => {
                 if matches!(self.v.menu, Some(menus::Menu::Message { .. })) {
@@ -773,11 +1125,37 @@ impl Desk {
         }
         self.extensions.reply(run, id, result)
     }
+    /// An async Spotify API request from an extension has finished.
+    pub fn extension_reply(&mut self, run: u64, id: u64, outcome: ApiOutcome) {
+        if let Some((uris, add)) = outcome.likes_delta {
+            for u in uris {
+                if add {
+                    self.likes.insert(u);
+                } else {
+                    self.likes.remove(&u);
+                }
+            }
+        }
+        for route in outcome.refresh {
+            if route == Route::library() || self.pages.contains_key(&route) {
+                self.reload(route);
+            }
+        }
+        if let Some(notice) = outcome.notice {
+            self.extensions.notify_change(&notice);
+        }
+        self.extensions.reply(run, id, outcome.result);
+    }
     pub fn enable_extension(&mut self, file: &str, on: bool) {
         self.extra.extensions.retain(|e| e.file != file);
         if on {
-            let network = self.extensions.list.iter().any(|f| f.file == file && f.meta.network);
-            self.extra.extensions.push(Enabled { file: file.into(), network })
+            let meta = self.extensions.list.iter().find(|f| f.file == file).map(|f| &f.meta);
+            self.extra.extensions.push(Enabled {
+                file: file.into(),
+                network: meta.is_some_and(|m| m.network),
+                library: meta.is_some_and(|m| m.library),
+                playlists: meta.is_some_and(|m| m.playlists),
+            })
         }
         self.save()
     }
@@ -800,44 +1178,315 @@ impl Desk {
             ui,
             "extensions",
             tr("Extensions"),
-            tr("Optional JavaScript add-ons for the player"),
+            tr("JavaScript add-ons with playlists, library, and custom settings"),
             |this, ui| {
                 settings::setting_hint(
                     ui,
-                    tr("Small programs that add features, much like those of Spicetify. They can see what you play and control the player, so only turn on those you trust."),
+                    tr("Extensions can control playback, read or organize playlists (with permission), and add native settings here. Only turn on extensions you trust."),
                 );
-                let mut switch = None;
-                for f in &this.extensions.list {
-                    let on = this.extra.extensions.iter().find(|e| e.file == f.file);
-                    if this.keyed_switch(ui, &f.file, &f.meta.name, on.is_some()) {
-                        switch = Some((f.file.clone(), on.is_none()))
-                    }
-                    let mut about: Vec<String> = Vec::new();
-                    about.extend((!f.meta.description.is_empty()).then(|| f.meta.description.clone()));
-                    let by: Vec<&str> = [f.meta.version.as_str(), f.meta.author.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
-                    about.push(if f.bundled { tr("Comes with the app").to_owned() } else { std::iter::once(f.file.as_str()).chain(by).collect::<Vec<_>>().join(" • ") });
-                    if f.meta.network {
-                        about.push(if on.is_some_and(|e| !e.network) { tr("Now asks for the internet. Turn it off and on again to allow that.") } else { tr("Can use the internet") }.to_owned())
-                    }
-                    settings::setting_hint(ui, &about.join("\n"));
-                    if let Some(error) = on.and_then(|_| this.extensions.error(&f.file)) {
-                        note(ui, &ellipsize(&short_error(error, &f.file), 300), PINK)
-                    }
-                }
-                if let Some((file, on)) = switch {
-                    this.enable_extension(&file, on)
-                }
-                settings::setting_hint(ui, tr("To add one, drop its .js file on this window or put it in the folder."));
+                // Top management toolbar.
                 ui.horizontal(|ui| {
-                    if action(ui, tr("Open extensions folder"), Icon::Folder, false) {
+                    if action(ui, tr("Add extension…"), Icon::Plus, true) {
+                        this.jobs.pick_extension();
+                    }
+                    if action(ui, tr("Open folder"), Icon::Folder, false) {
                         let dir = folder();
                         let _ = std::fs::create_dir_all(&dir);
                         let guide = dir.join("README.md");
-                        // A newer version of the app can do more.
                         let _ = std::fs::write(&guide, README);
                         css::open_folder(&guide)
                     }
+                    if action(ui, tr("Reload all"), Icon::Repeat, false) {
+                        this.extensions.reload_all();
+                        ui.ctx.toast(Some(Icon::Check), tr("Extensions reloaded"));
+                    }
                 });
+                ui.space(4.);
+
+                // Snapshot user playlists once for `playlist` setting pickers.
+                let user_playlists: Vec<(String, String)> = this
+                    .library()
+                    .iter()
+                    .filter(|i| i.kind == LibraryKind::Playlist)
+                    .map(|i| (i.uri.clone(), i.name.clone()))
+                    .collect();
+
+                // Collect snapshot of extensions to render without borrowing `this` mutably inside iteration.
+                let items: Vec<(String, String, String, String, String, bool, Vec<&'static str>, bool)> = this
+                    .extensions
+                    .list
+                    .iter()
+                    .map(|f| {
+                        let enabled = this.extra.extensions.iter().find(|e| e.file == f.file);
+                        let needs_more = enabled.is_some_and(|e| f.meta.needs_more(e));
+                        (
+                            f.file.clone(),
+                            f.meta.name.clone(),
+                            f.meta.description.clone(),
+                            f.meta.version.clone(),
+                            f.meta.author.clone(),
+                            f.bundled,
+                            f.meta.permission_labels(),
+                            needs_more,
+                        )
+                    })
+                    .collect();
+
+                let mut switch = None;
+                let mut reload_file: Option<String> = None;
+                let mut clear_file: Option<String> = None;
+                let mut remove_file: Option<(String, String)> = None;
+                let mut open_log: Option<(String, String)> = None;
+                let mut setting_updates: Vec<(u64, String, Value)> = Vec::new();
+                let mut setting_actions: Vec<(u64, String)> = Vec::new();
+
+                for (file, name, desc, version, author, bundled, perms, needs_more) in items {
+                    let is_on = this.extra.extensions.iter().any(|e| e.file == file);
+                    let run_info = this
+                        .extensions
+                        .runs
+                        .iter()
+                        .find(|r| r.file == file)
+                        .map(|r| (r.id, r.handle.is_some(), r.error.clone(), r.settings.clone()));
+                    let has_error = is_on && run_info.as_ref().is_some_and(|(_, _, e, _)| e.is_some());
+                    let is_running = is_on && run_info.as_ref().is_some_and(|(_, active, _, _)| *active);
+                    let has_settings = run_info.as_ref().is_some_and(|(_, _, _, s)| !s.is_empty());
+
+                    if this.keyed_switch(ui, &file, &name, is_on) {
+                        switch = Some((file.clone(), !is_on));
+                    }
+
+                    // Metadata + status + permissions summary line.
+                    let mut meta_parts: Vec<String> = Vec::new();
+                    if is_on {
+                        meta_parts.push(if has_error {
+                            tr("Error").to_owned()
+                        } else if is_running {
+                            tr("Running").to_owned()
+                        } else {
+                            tr("Starting…").to_owned()
+                        });
+                    }
+                    if bundled {
+                        meta_parts.push(tr("Comes with the app").to_owned());
+                    } else {
+                        meta_parts.push(file.clone());
+                    }
+                    if !version.is_empty() {
+                        meta_parts.push(format!("v{version}"));
+                    }
+                    if !author.is_empty() {
+                        meta_parts.push(author);
+                    }
+                    if !perms.is_empty() {
+                        meta_parts.push(format!("Permissions: {}", perms.join(", ")));
+                    }
+                    let mut about: Vec<String> = Vec::new();
+                    if !desc.is_empty() {
+                        about.push(desc);
+                    }
+                    about.push(meta_parts.join(" • "));
+                    if needs_more {
+                        about.push(tr("Now asks for additional permissions. Turn it off and on again to allow.").to_owned());
+                    }
+                    settings::setting_hint(ui, &about.join("\n"));
+
+                    if let Some((_, _, Some(error), _)) = &run_info {
+                        if is_on {
+                            note(ui, &ellipsize(&short_error(error, &file), 300), PINK);
+                        }
+                    }
+
+                    // Per-extension controls bar (Configure, Reload, View log, Clear data, Remove).
+                    let expanded = this.extensions.expanded.contains(&file);
+                    ui.horizontal(|ui| {
+                        ui.space(10.);
+                        if is_on && has_settings {
+                            let label = if expanded { tr("Hide settings") } else { tr("Configure") };
+                            if action(ui, label, Icon::Gear, expanded) {
+                                if expanded {
+                                    this.extensions.expanded.remove(&file);
+                                } else {
+                                    this.extensions.expanded.insert(file.clone());
+                                }
+                            }
+                        }
+                        if is_on && action(ui, tr("Reload"), Icon::Repeat, false) {
+                            reload_file = Some(file.clone());
+                        }
+                        if action(ui, tr("Log"), Icon::Info, false) {
+                            open_log = Some((file.clone(), name.clone()));
+                        }
+                        if action(ui, tr("Clear data"), Icon::Trash, false) {
+                            clear_file = Some(file.clone());
+                        }
+                        if !bundled && action(ui, tr("Remove"), Icon::Close, false) {
+                            remove_file = Some((file.clone(), name.clone()));
+                        }
+                    });
+
+                    // Render extension's declared native settings panel when expanded.
+                    if is_on && expanded {
+                        if let Some((run_id, _, _, fields)) = run_info {
+                            if !fields.is_empty() {
+                                this.fold_body(ui, |this, ui| {
+                                    for field in fields {
+                                        let key = format!("ext-set-{file}-{}", field.id);
+                                        let old_enabled = std::mem::replace(&mut ui.enabled, !field.disabled);
+                                        match field.kind {
+                                            SettingKind::Section => {
+                                                ui.space(4.);
+                                                let r = row(ui, 24.);
+                                                text(ui, r, &field.label, 14., Weight::Bold, WHITE);
+                                            }
+                                            SettingKind::Info => {
+                                                let msg = field.value.as_str().unwrap_or(&field.label);
+                                                if !field.label.is_empty() && field.value.as_str().is_some_and(|v| !v.is_empty() && v != field.label) {
+                                                    let r = row(ui, 24.);
+                                                    text(ui, sub(r, 0., 0., r.width() * 0.42, 24.), &field.label, 13., Weight::Medium, MUTED);
+                                                    right(ui, sub(r, r.width() * 0.42, 0., r.width() * 0.58, 24.), msg, 13., Weight::Medium, WHITE);
+                                                } else {
+                                                    settings::setting_hint(ui, msg);
+                                                }
+                                            }
+                                            SettingKind::Toggle => {
+                                                let current = field.value.as_bool().unwrap_or(false);
+                                                if this.keyed_switch(ui, &key, &field.label, current) {
+                                                    setting_updates.push((run_id, field.id.clone(), json!(!current)));
+                                                }
+                                            }
+                                            SettingKind::Text | SettingKind::Secret => {
+                                                let b = this.setting_with(ui, &field.label, 240.);
+                                                let mut val = field.value.as_str().unwrap_or_default().to_owned();
+                                                let before = val.clone();
+                                                let mut edit = TextEdit::new(&mut val).width(b.width());
+                                                if !field.placeholder.is_empty() {
+                                                    edit = edit.hint(&field.placeholder);
+                                                }
+                                                if field.kind == SettingKind::Secret {
+                                                    edit = edit.password();
+                                                }
+                                                let r = ui.in_rect(&key, b, |ui| ui.add(edit));
+                                                this.v.editing |= r.focused;
+                                                if val != before {
+                                                    setting_updates.push((run_id, field.id.clone(), json!(val)));
+                                                }
+                                            }
+                                            SettingKind::Select => {
+                                                let b = this.setting_with(ui, &field.label, 220.);
+                                                let labels: Vec<&str> = field.options.iter().map(|o| o.label.as_str()).collect();
+                                                if !labels.is_empty() {
+                                                    let cur_val = field.value.as_str().unwrap_or_default();
+                                                    let mut idx = field.options.iter().position(|o| o.value == cur_val).unwrap_or(0);
+                                                    let picked = ui.in_rect(&key, b, |ui| ComboBox::new(&mut idx, &labels).width(b.width()).show(ui));
+                                                    if picked {
+                                                        if let Some(opt) = field.options.get(idx) {
+                                                            setting_updates.push((run_id, field.id.clone(), json!(opt.value)));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            SettingKind::Number => {
+                                                let min = field.min.unwrap_or(0.) as f32;
+                                                let max = field.max.unwrap_or(100.).max(min as f64 + 0.001) as f32;
+                                                let step = field.step.unwrap_or(1.).max(0.001) as f32;
+                                                let mut cur = field.value.as_f64().unwrap_or(min as f64) as f32;
+                                                cur = cur.clamp(min, max);
+                                                let b = this.setting_with(ui, &field.label, 240.);
+                                                let track = sub(b, 0., 1., (b.width() - 56.).max(40.), 32.);
+                                                let r = ui.in_rect(&key, track, |ui| {
+                                                    ui.add(Slider::new(&mut cur, min..=max).step(step).width(track.width()).scale(0.72).tint(accent_color()))
+                                                });
+                                                let fmt = if step >= 1. { format!("{cur:.0}") } else { format!("{cur:.2}") };
+                                                right(ui, sub(b, b.width() - 52., 0., 52., 34.), &fmt, 13.5, Weight::Semibold, WHITE);
+                                                if r.changed() {
+                                                    let rounded = ((cur as f64 / step as f64).round() * step as f64 * 10000.).round() / 10000.;
+                                                    setting_updates.push((run_id, field.id.clone(), json!(rounded)));
+                                                }
+                                            }
+                                            SettingKind::Playlist => {
+                                                let b = this.setting_with(ui, &field.label, 240.);
+                                                let cur_uri = field.value.as_str().unwrap_or_default();
+                                                let mut labels: Vec<String> = vec![tr("None (auto-detect)").to_owned()];
+                                                let mut uris: Vec<String> = vec![String::new()];
+                                                for (u, pname) in &user_playlists {
+                                                    labels.push(pname.clone());
+                                                    uris.push(u.clone());
+                                                }
+                                                if !cur_uri.is_empty() && !uris.iter().any(|u| u == cur_uri) {
+                                                    labels.push(cur_uri.to_owned());
+                                                    uris.push(cur_uri.to_owned());
+                                                }
+                                                let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                                                let mut idx = uris.iter().position(|u| u == cur_uri).unwrap_or(0);
+                                                let picked = ui.in_rect(&key, b, |ui| ComboBox::new(&mut idx, &label_refs).width(b.width()).show(ui));
+                                                if picked {
+                                                    if let Some(u) = uris.get(idx) {
+                                                        setting_updates.push((run_id, field.id.clone(), json!(u)));
+                                                    }
+                                                }
+                                            }
+                                            SettingKind::Button => {
+                                                ui.horizontal(|ui| {
+                                                    if action(ui, &field.label, icon_named(&field.icon), false) {
+                                                        setting_actions.push((run_id, field.id.clone()));
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        ui.enabled = old_enabled;
+                                        if !field.description.is_empty() && field.kind != SettingKind::Section {
+                                            settings::setting_hint(ui, &field.description);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    ui.space(4.);
+                }
+
+                for (run_id, id, value) in setting_updates {
+                    this.extensions.send_setting_change(run_id, &id, value);
+                }
+                for (run_id, id) in setting_actions {
+                    this.extensions.send_setting_action(run_id, &id);
+                }
+                if let Some((file, on)) = switch {
+                    this.enable_extension(&file, on);
+                }
+                if let Some(file) = reload_file {
+                    this.extensions.reload(&file);
+                    ui.ctx.toast(Some(Icon::Check), tr("Extension reloaded"));
+                }
+                if let Some(file) = clear_file {
+                    this.extensions.clear_storage(&file);
+                    ui.ctx.toast(Some(Icon::Check), tr("Extension data cleared"));
+                }
+                if let Some((file, name)) = remove_file {
+                    this.enable_extension(&file, false);
+                    this.extensions.expanded.remove(&file);
+                    match this.extensions.remove_file(&file) {
+                        Ok(()) => ui.ctx.toast(Some(Icon::Check), tf("Removed “{name}”", &[("name", &name)])),
+                        Err(_) => ui.ctx.toast(Some(Icon::Warning), tr("Couldn’t remove this extension")),
+                    }
+                }
+                if let Some((file, name)) = open_log {
+                    let body = this.extensions.read_log(&file);
+                    this.popup(
+                        ui.ctx,
+                        menus::Menu::Message {
+                            run: None,
+                            title: format!("{name} — Log"),
+                            from: file,
+                            body,
+                            sections: Vec::new(),
+                            buttons: Vec::new(),
+                            progress: None,
+                        },
+                    );
+                }
+                settings::setting_hint(ui, tr("You can also drag and drop a .js file onto this window to install it."));
             },
         );
     }
