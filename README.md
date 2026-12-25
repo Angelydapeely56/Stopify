@@ -11,7 +11,7 @@
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square)](#build-from-source)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[**Download for Windows**](https://github.com/Angelydapeely56/Stopify/releases/latest) · [Shortcuts](#everyday-listening) · [Features](#features) · [Extensions](#extensions) · [Build from source](#build-from-source) · [Report a problem](https://github.com/Angelydapeely56/Stopify/issues)
+[**Download for Windows**](https://github.com/Angelydapeely56/Stopify/releases/latest) · [Shortcuts](#everyday-listening) · [Features](#features) · [Extensions](#extensions) · [Build from source](#build-from-source) · [Suggest a feature](#suggest-a-feature) · [Report a problem](https://github.com/Angelydapeely56/Stopify/issues)
 
 </div>
 
@@ -157,7 +157,7 @@ Spicetify.Player.addEventListener("songchange", () => {
 });
 ```
 
-Drag and drop any `.js` file onto the Stopify window (or click **Add extension…** in the **Extensions** tab), review its permissions, and toggle it on. Read the full [Extension Authoring Guide](crates/stopify/src/extensions/README.md) for all APIs and metadata headers.
+Drag and drop any `.js` file onto the Stopify window (or click **Add extension…** in the **Extensions** tab), review its permissions, and toggle it on. New to it? [Write an extension](docs/extensions.md) goes step by step and has examples to download. The [extension reference](crates/stopify/src/extensions/README.md) lists all APIs and metadata headers.
 
 > [!NOTE]
 > Extensions can see what you play and — if granted permissions — access the internet or modify playlists. Only enable extensions you trust.
@@ -195,6 +195,20 @@ Run the app, player, audio and interface tests from the repository root.
 ```bash
 cargo test --locked -p rust-glass -p stopify -p stopify-player -p stopify-audio
 ```
+
+---
+
+## Suggest a Feature
+
+Have an idea for Stopify? You need a free GitHub account to send it.
+
+1. Search the [existing suggestions](https://github.com/Angelydapeely56/Stopify/issues?q=is%3Aissue). If yours is there, add a 👍 to it instead of opening a new one.
+2. Otherwise, [**write a suggestion**](https://github.com/Angelydapeely56/Stopify/issues/new?title=Suggestion%3A%20&body=**What%20I%20want%20to%20do**%0A%0A%0A**How%20I%20do%20it%20today**%0A%0A%0A**How%20it%20could%20work%20in%20Stopify**%0A%0A). The form opens with three short questions.
+3. Keep it to one idea. A screenshot or a drawing helps.
+
+Suggestions are public, so leave out your email address and other private details.
+
+**Want to build it yourself?** [Build things for Stopify](docs/README.md) explains extensions, themes and changes to the app, with a list of ideas to start from.
 
 ---
 
