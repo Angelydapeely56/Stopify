@@ -1255,6 +1255,7 @@ fn changelog_items() -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 fn highlights() -> impl Iterator<Item = String> {
     changelog_items().into_iter().take(3)
 }
@@ -1300,6 +1301,14 @@ impl News {
             pending: Some(dir),
             ..Self::default()
         })
+    }
+
+    pub fn open_now(now: f64) -> Self {
+        Self {
+            opened: Some(now),
+            closing: None,
+            pending: None,
+        }
     }
 
     pub fn visible(&self) -> bool {

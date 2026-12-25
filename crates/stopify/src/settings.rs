@@ -1004,7 +1004,8 @@ impl Desk {
                 let debug_w = 176.;
                 text(ui, sub(u, 0., 0., (u.width() - debug_w - whats_new_w - 24.).max(40.), 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
                 if pill(ui, "whats-new-btn", sub(u, u.width() - debug_w - whats_new_w - 8., 2., whats_new_w, 38.), tr("What’s new"), Some(Icon::Sparkles), false) {
-                    this.news = Some(updater::News::default());
+                    this.news = Some(updater::News::open_now(ui.ctx.time));
+                    ui.ctx.request_repaint();
                 }
                 if pill(ui, "copy-debug-info", sub(u, u.width() - debug_w, 2., debug_w, 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
                     this.v.copy_debug_info = true
