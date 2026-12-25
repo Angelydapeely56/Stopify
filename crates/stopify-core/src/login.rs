@@ -4,11 +4,12 @@
 
 use crate::client::SPOTIFY_USER_AGENT;
 use crate::error::SpotifyError;
+use crate::util::{now_ms, percent_encode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[cfg(windows)]
 mod dpapi;
@@ -211,13 +212,6 @@ fn rotate_session(
     write_private(path, &current)
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 /// Starts a device authorization flow. The returned code must be approved by
 /// the user at `verification_uri_complete` before polling the token endpoint.
 pub async fn start_device_login(scope: &str) -> Result<DeviceCode, SpotifyError> {
@@ -227,7 +221,7 @@ pub async fn start_device_login(scope: &str) -> Result<DeviceCode, SpotifyError>
     let body = format!(
         "client_id={}&scope={}",
         CLIENT_ID,
-        form_encode(scope)
+        percent_encode(scope)
     );
     let resp = client
         .post(DEVICE_AUTHORIZE_URL)
@@ -304,7 +298,7 @@ pub async fn poll_device_token(device_code: &str) -> Result<DevicePoll, SpotifyE
         .build()?;
     let body = format!(
         "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code={}&client_id={}",
-        form_encode(device_code),
+        percent_encode(device_code),
         CLIENT_ID
     );
     let resp = client
@@ -428,12 +422,6 @@ mod tests {
         assert!(!poll_retryable(&SpotifyError::MissingToken));
     }
 
-    #[test]
-    fn form_encode_escapes_reserved_chars() {
-        assert_eq!(form_encode("a b&c=d"), "a%20b%26c%3Dd");
-        assert_eq!(form_encode("AZaz09-_.~"), "AZaz09-_.~");
-    }
-
     #[cfg(unix)]
     #[test]
     fn saved_session_file_is_private_on_unix() {
@@ -516,13 +504,3 @@ pub async fn fetch_current_username(access_token: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-pub(crate) fn form_encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{:02X}", b),
-        })
-        .collect()
-}

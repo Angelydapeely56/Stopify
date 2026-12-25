@@ -428,9 +428,6 @@ pub fn parse_bio_blocks(html: &str) -> Vec<Vec<(String, Option<String>)>> {
     }
     if !plain.is_empty() {
         runs.push((decode_entities(&plain), link));
-    } else if let Some(u) = link {
-        // Nothing after an unclosed link tag.
-        let _ = u;
     }
     let mut blocks: Vec<Vec<(String, Option<String>)>> = Vec::new();
     let mut cur: Vec<(String, Option<String>)> = Vec::new();
@@ -639,34 +636,20 @@ pub fn surface(ui: &mut Ui, a: Rect, r: f32, t: f32) {
     p.gradient(a, r, top, bottom, vec2(0.4, 1.));
     p.stroke(a, r, 1., border)
 }
-/// The three states of Spotify's round download button.
-#[allow(dead_code)]
-#[derive(Clone, Copy)]
-pub enum DownloadButton {
-    Idle,
-    Active { done: usize, total: usize, canceling: bool },
-    Done,
-}
-impl DownloadButton {
-    /// Screen reader label and hover hint.
-    pub fn labels(self) -> (String, String) {
-        match self {
-            Self::Idle => (tr("Download").to_string(), tr("Download").to_string()),
-            Self::Active { canceling: true, .. } => (tr("Canceling…").to_string(), tr("Canceling…").to_string()),
-            Self::Active { done, total, canceling: false } => {
-                let status = if total > 0 {
-                    tf(
-                        "Downloading {done} of {total}",
-                        &[("done", &done.to_string()), ("total", &total.to_string())],
-                    )
-                } else {
-                    tr("Downloading…").to_string()
-                };
-                (status, tr("Cancel download").to_string())
-            }
-            Self::Done => (tr("Downloaded").to_string(), tr("Remove download").to_string()),
-        }
+/// Screen reader label and hover hint of a running download.
+pub fn download_labels(done: usize, total: usize, canceling: bool) -> (String, String) {
+    if canceling {
+        return (tr("Canceling…").into(), tr("Canceling…").into());
     }
+    let status = if total > 0 {
+        tf(
+            "Downloading {done} of {total}",
+            &[("done", &done.to_string()), ("total", &total.to_string())],
+        )
+    } else {
+        tr("Downloading…").into()
+    };
+    (status, tr("Cancel download").into())
 }
 /// Track and progress arc of a download ring, spinning while the total is unknown.
 pub fn download_ring(p: &mut Painter<'_>, center: Vec2, radius: f32, width: f32, progress: f32, total: usize, spin: f32, canceling: bool) {
@@ -1181,6 +1164,7 @@ impl Art {
         Some((e.id, e.born, e.aspect))
     }
 
+    #[cfg(test)]
     pub fn idle(&self) -> bool {
         self.pending.is_empty()
     }
@@ -1217,6 +1201,7 @@ impl Art {
             }
         }
     }
+    #[cfg(test)]
     pub fn insert(
         &mut self,
         ctx: &mut Context,

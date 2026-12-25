@@ -636,19 +636,6 @@ impl Memory {
     pub(crate) fn write_u8(&mut self, address: u64, value: u8) -> Result<(), String> {
         self.write(address, &[value])
     }
-
-    #[allow(dead_code)]
-    pub(crate) fn read_u16(&self, address: u64) -> Result<u16, String> {
-        let mut b = [0u8; 2];
-        self.read(address, &mut b)?;
-        Ok(u16::from_le_bytes(b))
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn write_u16(&mut self, address: u64, value: u16) -> Result<(), String> {
-        self.write(address, &value.to_le_bytes())
-    }
-
     pub(crate) fn read_u32(&self, address: u64) -> Result<u32, String> {
         let mut b = [0u8; 4];
         self.read(address, &mut b)?;

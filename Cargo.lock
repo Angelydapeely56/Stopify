@@ -3660,10 +3660,6 @@ dependencies = [
 [[package]]
 name = "stopify-proto"
 version = "0.4.1"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "strict-num"

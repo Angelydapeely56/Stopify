@@ -7,12 +7,13 @@ use std::collections::{HashMap, HashSet};
 use stopify_core::actions::{self, PlaylistMetadataUpdate, PlaylistPosition, RootlistPosition};
 use stopify_core::catalog::{
     load_album, load_artist, load_library_folder, load_library_v3, load_liked_songs_for,
-    load_playlist_for, load_search, load_tracks, Card, ImageSet, LibraryItem, LibraryKind, Track,
+    load_playlist_for, load_search, load_tracks, ArtistRef, Card, ImageSet, LibraryItem, LibraryKind, Track,
     COLLECTION_TRACKS_URI, LIKED_SONGS_URI,
 };
 use stopify_core::client::ApiClient;
 use stopify_core::pathfinder::Pathfinder;
 use stopify_core::spclient::SpClient;
+use stopify_core::SpotifyError;
 
 /// Real-time library or playlist mutation event broadcast to listening extensions.
 #[derive(Clone, Debug)]
@@ -129,8 +130,11 @@ impl ApiOutcome {
     fn ok(value: Value) -> Self {
         Self { result: Ok(value), refresh: Vec::new(), notice: None, likes_delta: None }
     }
-    fn err(msg: impl Into<String>) -> Self {
-        Self { result: Err(msg.into()), refresh: Vec::new(), notice: None, likes_delta: None }
+    fn refresh(self, routes: impl IntoIterator<Item = Route>) -> Self {
+        Self { refresh: routes.into_iter().collect(), ..self }
+    }
+    fn notice(self, notice: ChangeNotice) -> Self {
+        Self { notice: Some(notice), ..self }
     }
 }
 
@@ -146,13 +150,17 @@ fn images_json(art: &ImageSet) -> Vec<Value> {
         .collect()
 }
 
+fn artist_json(a: &ArtistRef) -> Value {
+    json!({ "uri": a.uri, "id": id_of(&a.uri), "name": a.name })
+}
+
+fn tracks_json(tracks: &[Track]) -> Vec<Value> {
+    tracks.iter().map(|t| track_json(t, None)).collect()
+}
+
 pub fn track_json(t: &Track, uid: Option<&str>) -> Value {
     let images = images_json(&t.art);
-    let artists: Vec<Value> = t
-        .artists
-        .iter()
-        .map(|a| json!({ "uri": a.uri, "id": id_of(&a.uri), "name": a.name }))
-        .collect();
+    let artists: Vec<Value> = t.artists.iter().map(artist_json).collect();
     let album_uri = t.album.as_ref().map_or("", |a| a.uri.as_str());
     let album_name = t.album.as_ref().map_or("", |a| a.name.as_str());
     json!({
@@ -268,511 +276,411 @@ async fn load_folder_tree(
     out
 }
 
+/// Turns an error of Spotify into the message an extension gets.
+fn failed(what: &'static str) -> impl Fn(SpotifyError) -> String {
+    move |e| format!("{what}: {e}")
+}
+
+fn required_name<'a>(name: &'a str, empty: &str) -> Result<&'a str, String> {
+    let name = name.trim();
+    if name.is_empty() { Err(empty.into()) } else { Ok(name) }
+}
+
+fn signed_in(user: &str) -> Result<(), String> {
+    if user.is_empty() { Err("Not signed in".into()) } else { Ok(()) }
+}
+
+fn expect_playlist(uri: &str) -> Result<(), String> {
+    if uri.starts_with("spotify:playlist:") { Ok(()) } else { Err("Expected a playlist URI".into()) }
+}
+
+fn only_tracks(uris: Vec<String>, limit: usize) -> Vec<String> {
+    uris.into_iter().filter(|u| u.starts_with("spotify:track:")).take(limit).collect()
+}
+
+/// The part of a list an extension asked for, and the limit that applied.
+fn window(offset: usize, limit: usize, total: usize) -> (std::ops::Range<usize>, usize) {
+    let limit = if limit == 0 { 500 } else { limit.min(5000) };
+    let start = offset.min(total);
+    (start..start.saturating_add(limit).min(total), limit)
+}
+
 pub async fn execute(api: ApiClient, user: String, req: ApiRequest) -> ApiOutcome {
-    let viewer = (!user.is_empty()).then_some(user.as_str());
-    match req {
+    run(api, &user, req).await.unwrap_or_else(|message| ApiOutcome {
+        result: Err(message),
+        refresh: Vec::new(),
+        notice: None,
+        likes_delta: None,
+    })
+}
+
+async fn run(api: ApiClient, user: &str, req: ApiRequest) -> Result<ApiOutcome, String> {
+    let viewer = (!user.is_empty()).then_some(user);
+    Ok(match req {
         ApiRequest::RootlistContents => {
             let pf = Pathfinder::new(api);
-            match load_library_v3(&pf, viewer).await {
-                Ok(lib) => {
-                    let mut seen = HashSet::new();
-                    let items = load_folder_tree(&pf, viewer, lib.items, 0, &mut seen).await;
-                    ApiOutcome::ok(json!({
-                        "type": "folder",
-                        "uri": if user.is_empty() { String::new() } else { format!("spotify:user:{user}:rootlist") },
-                        "items": items,
-                    }))
-                }
-                Err(e) => ApiOutcome::err(format!("Couldn't load playlists: {e}")),
-            }
+            let lib = load_library_v3(&pf, viewer).await.map_err(failed("Couldn't load playlists"))?;
+            let items = load_folder_tree(&pf, viewer, lib.items, 0, &mut HashSet::new()).await;
+            ApiOutcome::ok(json!({
+                "type": "folder",
+                "uri": if user.is_empty() { String::new() } else { format!("spotify:user:{user}:rootlist") },
+                "items": items,
+            }))
         }
         ApiRequest::CreatePlaylist { name, description, public, position, anchor } => {
-            let name = name.trim();
-            if name.is_empty() {
-                return ApiOutcome::err("Playlist name cannot be empty");
-            }
-            if user.is_empty() {
-                return ApiOutcome::err("Not signed in");
-            }
+            let name = required_name(&name, "Playlist name cannot be empty")?;
+            signed_in(user)?;
             let pos = parse_rootlist_position(position.as_deref(), anchor.as_deref());
-            match actions::create_playlist(&api, &user, name, pos).await {
-                Ok(uri) => {
-                    if let Some(desc) = description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-                        let _ = actions::update_playlist_metadata(
-                            &api,
-                            &uri,
-                            PlaylistMetadataUpdate {
-                                name: None,
-                                description: Some(desc),
-                                clear_description: false,
-                            },
-                        )
-                        .await;
-                    }
-                    if let Some(pub_flag) = public {
-                        let _ = actions::set_playlist_public(&api, &user, &uri, pub_flag).await;
-                    }
-                    ApiOutcome {
-                        result: Ok(json!({ "uri": uri, "name": name })),
-                        refresh: vec![Route::library()],
-                        notice: None,
-                        likes_delta: None,
-                    }
-                }
-                Err(e) => ApiOutcome::err(format!("Couldn't create playlist: {e}")),
+            let uri = actions::create_playlist(&api, user, name, pos)
+                .await
+                .map_err(failed("Couldn't create playlist"))?;
+            if let Some(desc) = description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                let update = PlaylistMetadataUpdate {
+                    name: None,
+                    description: Some(desc),
+                    clear_description: false,
+                };
+                let _ = actions::update_playlist_metadata(&api, &uri, update).await;
             }
+            if let Some(public) = public {
+                let _ = actions::set_playlist_public(&api, user, &uri, public).await;
+            }
+            ApiOutcome::ok(json!({ "uri": uri, "name": name })).refresh([Route::library()])
         }
         ApiRequest::CreateFolder { name, position, anchor } => {
-            let name = name.trim();
-            if name.is_empty() {
-                return ApiOutcome::err("Folder name cannot be empty");
-            }
-            if user.is_empty() {
-                return ApiOutcome::err("Not signed in");
-            }
+            let name = required_name(&name, "Folder name cannot be empty")?;
+            signed_in(user)?;
             let pos = parse_rootlist_position(position.as_deref(), anchor.as_deref());
-            match actions::create_folder(&api, &user, name, pos).await {
-                Ok(uri) => ApiOutcome {
-                    result: Ok(json!({ "uri": uri, "name": name })),
-                    refresh: vec![Route::library()],
-                    notice: None,
-                    likes_delta: None,
-                },
-                Err(e) => ApiOutcome::err(format!("Couldn't create folder: {e}")),
-            }
+            let uri = actions::create_folder(&api, user, name, pos)
+                .await
+                .map_err(failed("Couldn't create folder"))?;
+            ApiOutcome::ok(json!({ "uri": uri, "name": name })).refresh([Route::library()])
         }
         ApiRequest::RenameFolder { uri, name } => {
-            let name = name.trim();
-            if name.is_empty() {
-                return ApiOutcome::err("Folder name cannot be empty");
-            }
-            if user.is_empty() {
-                return ApiOutcome::err("Not signed in");
-            }
-            match actions::rename_folder(&api, &user, &uri, name).await {
-                Ok(()) => ApiOutcome {
-                    result: Ok(Value::Null),
-                    refresh: vec![Route::library()],
-                    notice: None,
-                    likes_delta: None,
-                },
-                Err(e) => ApiOutcome::err(format!("Couldn't rename folder: {e}")),
-            }
+            let name = required_name(&name, "Folder name cannot be empty")?;
+            signed_in(user)?;
+            actions::rename_folder(&api, user, &uri, name)
+                .await
+                .map_err(failed("Couldn't rename folder"))?;
+            ApiOutcome::ok(Value::Null).refresh([Route::library()])
         }
         ApiRequest::RemoveFromRootlist { uris } => {
-            if user.is_empty() {
-                return ApiOutcome::err("Not signed in");
-            }
-            let mut regular = Vec::new();
-            let mut folders = Vec::new();
-            for u in uris.into_iter().take(50) {
-                if u.contains(":folder:") {
-                    folders.push(u);
-                } else if u.starts_with("spotify:playlist:") {
-                    regular.push(u);
-                }
-            }
+            signed_in(user)?;
+            let (folders, others): (Vec<_>, Vec<_>) =
+                uris.into_iter().take(50).partition(|u| u.contains(":folder:"));
+            let playlists: Vec<_> =
+                others.into_iter().filter(|u| u.starts_with("spotify:playlist:")).collect();
             for folder in &folders {
-                if let Err(e) = actions::delete_folder(&api, &user, folder).await {
-                    return ApiOutcome::err(format!("Couldn't delete folder: {e}"));
-                }
+                actions::delete_folder(&api, user, folder)
+                    .await
+                    .map_err(failed("Couldn't delete folder"))?;
             }
-            if !regular.is_empty() {
-                if let Err(e) = actions::remove_from_rootlist(&api, &user, &regular).await {
-                    return ApiOutcome::err(format!("Couldn't remove from library: {e}"));
-                }
+            if !playlists.is_empty() {
+                actions::remove_from_rootlist(&api, user, &playlists)
+                    .await
+                    .map_err(failed("Couldn't remove from library"))?;
             }
-            ApiOutcome {
-                result: Ok(Value::Null),
-                refresh: vec![Route::library()],
-                notice: None,
-                likes_delta: None,
-            }
+            ApiOutcome::ok(Value::Null).refresh([Route::library()])
         }
         ApiRequest::MoveInRootlist { uris, position, anchor } => {
-            if user.is_empty() {
-                return ApiOutcome::err("Not signed in");
-            }
+            signed_in(user)?;
             let pos = parse_rootlist_position(Some(&position), anchor.as_deref());
-            match actions::move_in_rootlist(&api, &user, &uris, pos).await {
-                Ok(()) => ApiOutcome {
-                    result: Ok(Value::Null),
-                    refresh: vec![Route::library()],
-                    notice: None,
-                    likes_delta: None,
-                },
-                Err(e) => ApiOutcome::err(format!("Couldn't move in library: {e}")),
-            }
+            actions::move_in_rootlist(&api, user, &uris, pos)
+                .await
+                .map_err(failed("Couldn't move in library"))?;
+            ApiOutcome::ok(Value::Null).refresh([Route::library()])
         }
         ApiRequest::PlaylistContents { uri, offset, limit } => {
-            let sp = SpClient::new(api.clone());
-            let loaded = if uri == COLLECTION_TRACKS_URI || uri == LIKED_SONGS_URI {
-                load_liked_songs_for(&sp, &api, viewer).await
-            } else {
-                load_playlist_for(&sp, &api, &uri, viewer).await
-            };
-            match loaded {
-                Ok(page) => {
-                    let total = page.tracks.len();
-                    let lim = if limit == 0 { 500 } else { limit.min(5000) };
-                    let start = offset.min(total);
-                    let end = start.saturating_add(lim).min(total);
-                    let items: Vec<Value> = (start..end)
-                        .map(|i| {
-                            let uid = page.uids.get(i).map(String::as_str);
-                            track_json(&page.tracks[i], uid)
-                        })
-                        .collect();
-                    let own = page.owner.eq_ignore_ascii_case("You")
-                        || viewer.is_some_and(|u| !u.is_empty() && page.owner_id.eq_ignore_ascii_case(u));
-                    ApiOutcome::ok(json!({
-                        "uri": page.uri,
-                        "name": page.title,
-                        "description": page.description,
-                        "owner": {
-                            "uri": if page.owner_id.is_empty() { String::new() } else { format!("spotify:user:{}", page.owner_id) },
-                            "username": page.owner_id,
-                            "displayName": page.owner,
-                        },
-                        "isOwnedBySelf": own,
-                        "canAdd": own,
-                        "images": images_json(&page.art),
-                        "offset": start,
-                        "limit": lim,
-                        "totalLength": total,
-                        "unfilteredTotalLength": page.total_tracks.max(total as u64),
-                        "items": items,
-                    }))
-                }
-                Err(e) => ApiOutcome::err(format!("Couldn't load playlist: {e}")),
-            }
+            playlist_contents(&api, viewer, &uri, offset, limit).await?
         }
         ApiRequest::PlaylistAdd { uri, uris, position, anchor } => {
-            if !uri.starts_with("spotify:playlist:") {
-                return ApiOutcome::err("Expected a playlist URI");
-            }
+            expect_playlist(&uri)?;
             let valid: Vec<String> = uris
                 .into_iter()
                 .filter(|u| u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
                 .take(1000)
                 .collect();
             if valid.is_empty() {
-                return ApiOutcome::ok(json!({ "added": 0 }));
+                return Ok(ApiOutcome::ok(json!({ "added": 0 })));
             }
             let pos = parse_playlist_position(position.as_deref(), anchor.as_deref());
             for chunk in valid.chunks(100) {
-                if let Err(e) = actions::add_to_playlist(&api, &uri, chunk, pos.clone(), None).await {
-                    return ApiOutcome::err(format!("Couldn't add tracks to playlist: {e}"));
-                }
+                actions::add_to_playlist(&api, &uri, chunk, pos.clone(), None)
+                    .await
+                    .map_err(failed("Couldn't add tracks to playlist"))?;
             }
-            ApiOutcome {
-                result: Ok(json!({ "added": valid.len() })),
-                refresh: vec![Route::item(&uri), Route::library()],
-                notice: Some(ChangeNotice::Playlist {
-                    uri,
-                    operation: "add",
-                    uris: valid,
-                }),
-                likes_delta: None,
-            }
+            ApiOutcome::ok(json!({ "added": valid.len() }))
+                .refresh([Route::item(&uri), Route::library()])
+                .notice(ChangeNotice::Playlist { uri, operation: "add", uris: valid })
         }
-        ApiRequest::PlaylistRemove { uri, items } => {
-            if !uri.starts_with("spotify:playlist:") {
-                return ApiOutcome::err("Expected a playlist URI");
-            }
-            let mut uids = Vec::new();
-            let mut need_lookup = Vec::new();
-            let mut affected_uris = Vec::new();
-            for item in items.into_iter().take(1000) {
-                if !item.uri.is_empty() {
-                    affected_uris.push(item.uri.clone());
-                }
-                if !item.uid.is_empty() {
-                    uids.push(item.uid);
-                } else if !item.uri.is_empty() {
-                    need_lookup.push(item.uri);
-                }
-            }
-            if !need_lookup.is_empty() {
-                let sp = SpClient::new(api.clone());
-                match load_playlist_for(&sp, &api, &uri, viewer).await {
-                    Ok(page) => {
-                        let wanted: HashSet<String> = need_lookup.into_iter().collect();
-                        for (track, uid) in page.tracks.iter().zip(page.uids.iter()) {
-                            if wanted.contains(&track.uri) && !uid.is_empty() {
-                                uids.push(uid.clone());
-                            }
-                        }
-                    }
-                    Err(e) => return ApiOutcome::err(format!("Couldn't resolve playlist tracks: {e}")),
-                }
-            }
-            let mut seen = HashSet::new();
-            uids.retain(|u| seen.insert(u.clone()));
-            if uids.is_empty() {
-                return ApiOutcome::ok(json!({ "removed": 0 }));
-            }
-            for chunk in uids.chunks(100) {
-                if let Err(e) = actions::remove_from_playlist(&api, &uri, chunk).await {
-                    return ApiOutcome::err(format!("Couldn't remove tracks from playlist: {e}"));
-                }
-            }
-            ApiOutcome {
-                result: Ok(json!({ "removed": uids.len() })),
-                refresh: vec![Route::item(&uri), Route::library()],
-                notice: Some(ChangeNotice::Playlist {
-                    uri,
-                    operation: "remove",
-                    uris: affected_uris,
-                }),
-                likes_delta: None,
-            }
-        }
+        ApiRequest::PlaylistRemove { uri, items } => playlist_remove(&api, viewer, uri, items).await?,
         ApiRequest::PlaylistMove { uri, uids, position, anchor } => {
-            if !uri.starts_with("spotify:playlist:") {
-                return ApiOutcome::err("Expected a playlist URI");
-            }
+            expect_playlist(&uri)?;
             if uids.is_empty() {
-                return ApiOutcome::ok(Value::Null);
+                return Ok(ApiOutcome::ok(Value::Null));
             }
             let pos = parse_playlist_position(Some(&position), anchor.as_deref());
-            match actions::move_playlist_items(&api, &uri, &uids, pos).await {
-                Ok(()) => ApiOutcome {
-                    result: Ok(Value::Null),
-                    refresh: vec![Route::item(&uri)],
-                    notice: Some(ChangeNotice::Playlist {
-                        uri,
-                        operation: "move",
-                        uris: Vec::new(),
-                    }),
-                    likes_delta: None,
-                },
-                Err(e) => ApiOutcome::err(format!("Couldn't move tracks in playlist: {e}")),
-            }
+            actions::move_playlist_items(&api, &uri, &uids, pos)
+                .await
+                .map_err(failed("Couldn't move tracks in playlist"))?;
+            ApiOutcome::ok(Value::Null)
+                .refresh([Route::item(&uri)])
+                .notice(ChangeNotice::Playlist { uri, operation: "move", uris: Vec::new() })
         }
         ApiRequest::PlaylistUpdate { uri, name, description } => {
-            if !uri.starts_with("spotify:playlist:") {
-                return ApiOutcome::err("Expected a playlist URI");
-            }
-            let clear_description = description.as_deref().is_some_and(|d| d.is_empty());
-            let desc = description.as_deref().filter(|d| !d.is_empty());
+            expect_playlist(&uri)?;
             let update = PlaylistMetadataUpdate {
                 name: name.as_deref(),
-                description: desc,
-                clear_description,
+                description: description.as_deref().filter(|d| !d.is_empty()),
+                clear_description: description.as_deref() == Some(""),
             };
-            match actions::update_playlist_metadata(&api, &uri, update).await {
-                Ok(()) => ApiOutcome {
-                    result: Ok(Value::Null),
-                    refresh: vec![Route::item(&uri), Route::library()],
-                    notice: None,
-                    likes_delta: None,
-                },
-                Err(e) => ApiOutcome::err(format!("Couldn't update playlist: {e}")),
-            }
+            actions::update_playlist_metadata(&api, &uri, update)
+                .await
+                .map_err(failed("Couldn't update playlist"))?;
+            ApiOutcome::ok(Value::Null).refresh([Route::item(&uri), Route::library()])
         }
-        ApiRequest::PlaylistResync { uri } => ApiOutcome {
-            result: Ok(Value::Null),
-            refresh: if uri.starts_with("spotify:") { vec![Route::item(&uri)] } else { Vec::new() },
-            notice: None,
-            likes_delta: None,
-        },
+        ApiRequest::PlaylistResync { uri } => {
+            ApiOutcome::ok(Value::Null).refresh(uri.starts_with("spotify:").then(|| Route::item(&uri)))
+        }
         ApiRequest::LibraryTracks { offset, limit, sort_field, sort_order } => {
-            let sp = SpClient::new(api.clone());
-            match load_liked_songs_for(&sp, &api, viewer).await {
-                Ok(mut page) => {
-                    let desc = !sort_order
-                        .as_deref()
-                        .is_some_and(|o| o.eq_ignore_ascii_case("ASC"));
-                    match sort_field.as_deref().unwrap_or("").to_ascii_uppercase().as_str() {
-                        "ADDED_AT" => {
-                            if !desc {
-                                page.tracks.reverse();
-                            }
-                        }
-                        "NAME" | "TITLE" => {
-                            page.tracks.sort_by(|a, b| {
-                                let ord = a.title.to_lowercase().cmp(&b.title.to_lowercase());
-                                if desc { ord.reverse() } else { ord }
-                            });
-                        }
-                        "ARTIST" => {
-                            page.tracks.sort_by(|a, b| {
-                                let ord = a.artist_names.to_lowercase().cmp(&b.artist_names.to_lowercase());
-                                if desc { ord.reverse() } else { ord }
-                            });
-                        }
-                        _ => (),
-                    }
-                    let total = page.tracks.len();
-                    let lim = if limit == 0 { 500 } else { limit.min(5000) };
-                    let start = offset.min(total);
-                    let end = start.saturating_add(lim).min(total);
-                    let items: Vec<Value> = page.tracks[start..end]
-                        .iter()
-                        .map(|t| track_json(t, None))
-                        .collect();
-                    ApiOutcome::ok(json!({
-                        "items": items,
-                        "offset": start,
-                        "limit": lim,
-                        "totalLength": total,
-                        "unfilteredTotalLength": page.total_tracks.max(total as u64),
-                    }))
-                }
-                Err(e) => ApiOutcome::err(format!("Couldn't load Liked Songs: {e}")),
-            }
+            let mut page = load_liked_songs_for(&SpClient::new(api.clone()), &api, viewer)
+                .await
+                .map_err(failed("Couldn't load Liked Songs"))?;
+            sort_tracks(&mut page.tracks, sort_field.as_deref(), sort_order.as_deref());
+            let total = page.tracks.len();
+            let (range, limit) = window(offset, limit, total);
+            ApiOutcome::ok(json!({
+                "offset": range.start,
+                "items": tracks_json(&page.tracks[range]),
+                "limit": limit,
+                "totalLength": total,
+                "unfilteredTotalLength": page.total_tracks.max(total as u64),
+            }))
         }
-        ApiRequest::LibraryContains { uris } => {
-            let uris: Vec<String> = uris.into_iter().take(500).collect();
+        ApiRequest::LibraryContains { mut uris } => {
+            uris.truncate(500);
             let mut out = Vec::with_capacity(uris.len());
             for chunk in uris.chunks(50) {
-                match actions::are_in_library(&api, chunk).await {
-                    Ok(res) => out.extend(res.into_iter().map(|(_, saved)| saved)),
-                    Err(e) => return ApiOutcome::err(format!("Couldn't check library: {e}")),
-                }
+                let found = actions::are_in_library(&api, chunk)
+                    .await
+                    .map_err(failed("Couldn't check library"))?;
+                out.extend(found.into_iter().map(|(_, saved)| saved));
             }
             ApiOutcome::ok(json!(out))
         }
         ApiRequest::LibraryModify { uris, add } => {
-            let uris: Vec<String> = uris
-                .into_iter()
-                .filter(|u| u.starts_with("spotify:"))
-                .take(200)
-                .collect();
+            let uris: Vec<String> =
+                uris.into_iter().filter(|u| u.starts_with("spotify:")).take(200).collect();
             if uris.is_empty() {
-                return ApiOutcome::ok(Value::Null);
+                return Ok(ApiOutcome::ok(Value::Null));
             }
             for chunk in uris.chunks(50) {
-                let res = if add {
+                if add {
                     actions::add_to_library(&api, chunk, None).await
                 } else {
                     actions::remove_from_library(&api, chunk).await
-                };
-                if let Err(e) = res {
-                    return ApiOutcome::err(format!("Couldn't update library: {e}"));
                 }
+                .map_err(failed("Couldn't update library"))?;
             }
-            let track_uris: Vec<String> = uris
-                .iter()
-                .filter(|u| u.starts_with("spotify:track:"))
-                .cloned()
-                .collect();
+            let tracks = only_tracks(uris.clone(), uris.len());
             ApiOutcome {
-                result: Ok(Value::Null),
-                refresh: vec![Route::item(LIKED), Route::library()],
-                notice: Some(ChangeNotice::Library { add, uris }),
-                likes_delta: (!track_uris.is_empty()).then_some((track_uris, add)),
+                likes_delta: (!tracks.is_empty()).then_some((tracks, add)),
+                ..ApiOutcome::ok(Value::Null)
+                    .refresh([Route::item(LIKED), Route::library()])
+                    .notice(ChangeNotice::Library { add, uris })
             }
         }
         ApiRequest::CatalogTracks { uris } => {
-            let uris: Vec<String> = uris
-                .into_iter()
-                .filter(|u| u.starts_with("spotify:track:"))
-                .take(100)
-                .collect();
-            let tracks = load_tracks(&api, &uris).await;
-            let items: Vec<Value> = tracks.iter().map(|t| track_json(t, None)).collect();
-            ApiOutcome::ok(json!(items))
+            ApiOutcome::ok(json!(tracks_json(&load_tracks(&api, &only_tracks(uris, 100)).await)))
         }
         ApiRequest::CatalogAlbum { uri } => {
-            let pf = Pathfinder::new(api);
-            match load_album(&pf, &uri).await {
-                Ok(album) => ApiOutcome::ok(json!({
-                    "uri": album.uri,
-                    "id": id_of(&album.uri),
-                    "name": album.title,
-                    "artists": album.artists.iter().map(|a| json!({ "uri": a.uri, "id": id_of(&a.uri), "name": a.name })).collect::<Vec<_>>(),
-                    "year": album.year,
-                    "albumType": album.album_type,
-                    "label": album.label,
-                    "copyright": album.copyright,
-                    "totalMs": album.total_ms,
-                    "images": images_json(&album.art),
-                    "tracks": album.tracks.iter().map(|t| track_json(t, None)).collect::<Vec<_>>(),
-                })),
-                Err(e) => ApiOutcome::err(format!("Couldn't load album: {e}")),
-            }
+            let album = load_album(&Pathfinder::new(api), &uri)
+                .await
+                .map_err(failed("Couldn't load album"))?;
+            ApiOutcome::ok(json!({
+                "uri": album.uri,
+                "id": id_of(&album.uri),
+                "name": album.title,
+                "artists": album.artists.iter().map(artist_json).collect::<Vec<_>>(),
+                "year": album.year,
+                "albumType": album.album_type,
+                "label": album.label,
+                "copyright": album.copyright,
+                "totalMs": album.total_ms,
+                "images": images_json(&album.art),
+                "tracks": tracks_json(&album.tracks),
+            }))
         }
         ApiRequest::CatalogArtist { uri } => {
-            let pf = Pathfinder::new(api);
-            match load_artist(&pf, &uri).await {
-                Ok(artist) => ApiOutcome::ok(json!({
-                    "uri": artist.uri,
-                    "id": id_of(&artist.uri),
-                    "name": artist.name,
-                    "bio": artist.bio,
-                    "monthlyListeners": artist.monthly_listeners,
-                    "followers": artist.followers,
-                    "verified": artist.verified,
-                    "releaseCount": artist.release_count,
-                    "earlyYear": artist.early_year,
-                    "editorialPlaylists": artist.editorial_playlists,
-                    "topCities": artist.top_cities.iter().map(|c| json!({
-                        "city": c.city,
-                        "country": c.country,
-                        "listeners": c.listeners,
-                    })).collect::<Vec<_>>(),
-                    "externalLinks": artist.external_links.iter().map(|l| json!({
-                        "name": l.name,
-                        "url": l.url,
-                    })).collect::<Vec<_>>(),
-                    "images": images_json(&artist.art),
-                    "topTracks": artist.top_tracks.iter().map(|t| track_json(t, None)).collect::<Vec<_>>(),
-                    "albums": artist.albums.iter().map(card_json).collect::<Vec<_>>(),
-                    "singles": artist.singles.iter().map(card_json).collect::<Vec<_>>(),
-                })),
-                Err(e) => ApiOutcome::err(format!("Couldn't load artist: {e}")),
-            }
+            let artist = load_artist(&Pathfinder::new(api), &uri)
+                .await
+                .map_err(failed("Couldn't load artist"))?;
+            ApiOutcome::ok(json!({
+                "uri": artist.uri,
+                "id": id_of(&artist.uri),
+                "name": artist.name,
+                "bio": artist.bio,
+                "monthlyListeners": artist.monthly_listeners,
+                "followers": artist.followers,
+                "verified": artist.verified,
+                "releaseCount": artist.release_count,
+                "earlyYear": artist.early_year,
+                "editorialPlaylists": artist.editorial_playlists,
+                "topCities": artist.top_cities.iter().map(|c| json!({
+                    "city": c.city,
+                    "country": c.country,
+                    "listeners": c.listeners,
+                })).collect::<Vec<_>>(),
+                "externalLinks": artist.external_links.iter().map(|l| json!({
+                    "name": l.name,
+                    "url": l.url,
+                })).collect::<Vec<_>>(),
+                "images": images_json(&artist.art),
+                "topTracks": tracks_json(&artist.top_tracks),
+                "albums": artist.albums.iter().map(card_json).collect::<Vec<_>>(),
+                "singles": artist.singles.iter().map(card_json).collect::<Vec<_>>(),
+            }))
         }
         ApiRequest::CatalogSearch { query, limit } => {
-            let pf = Pathfinder::new(api);
-            let lim = limit.unwrap_or(20).clamp(1, 50);
-            match load_search(&pf, query.trim()).await {
-                Ok(data) => ApiOutcome::ok(json!({
-                    "query": data.query,
-                    "tracks": data.tracks.iter().take(lim).map(|t| track_json(t, None)).collect::<Vec<_>>(),
-                    "albums": data.albums.iter().take(lim).map(card_json).collect::<Vec<_>>(),
-                    "artists": data.artists.iter().take(lim).map(card_json).collect::<Vec<_>>(),
-                    "playlists": data.playlists.iter().take(lim).map(card_json).collect::<Vec<_>>(),
-                })),
-                Err(e) => ApiOutcome::err(format!("Search failed: {e}")),
-            }
+            let limit = limit.unwrap_or(20).clamp(1, 50);
+            let data = load_search(&Pathfinder::new(api), query.trim())
+                .await
+                .map_err(failed("Search failed"))?;
+            let cards = |list: &[Card]| list.iter().take(limit).map(card_json).collect::<Vec<_>>();
+            ApiOutcome::ok(json!({
+                "query": data.query,
+                "tracks": tracks_json(&data.tracks[..data.tracks.len().min(limit)]),
+                "albums": cards(&data.albums),
+                "artists": cards(&data.artists),
+                "playlists": cards(&data.playlists),
+            }))
         }
         ApiRequest::CatalogTempos { uris } => {
             let sp = SpClient::new(api);
-            let uris: Vec<String> = uris
-                .into_iter()
-                .filter(|u| u.starts_with("spotify:track:"))
-                .take(200)
-                .collect();
             let mut out: HashMap<String, Value> = HashMap::new();
-            for chunk in uris.chunks(stopify_core::mix::TEMPO_BATCH) {
-                match sp.tempos(chunk).await {
-                    Ok(map) => {
-                        for (u, t) in map {
-                            out.insert(
-                                u,
-                                json!({
-                                    "bpm": t.bpm,
-                                    "key": t.key,
-                                    "color": t.color.map(|c| format!("#{c:06x}")),
-                                }),
-                            );
-                        }
-                    }
-                    Err(e) => return ApiOutcome::err(format!("Couldn't load tempos: {e}")),
-                }
+            for chunk in only_tracks(uris, 200).chunks(stopify_core::mix::TEMPO_BATCH) {
+                let tempos = sp.tempos(chunk).await.map_err(failed("Couldn't load tempos"))?;
+                out.extend(tempos.into_iter().map(|(uri, t)| {
+                    let color = t.color.map(|c| format!("#{c:06x}"));
+                    (uri, json!({ "bpm": t.bpm, "key": t.key, "color": color }))
+                }));
             }
             ApiOutcome::ok(json!(out))
         }
-        ApiRequest::Profile => match actions::load_profile(&api).await {
-            Ok(p) => ApiOutcome::ok(json!({
+        ApiRequest::Profile => {
+            let p = actions::load_profile(&api).await.map_err(failed("Couldn't load profile"))?;
+            ApiOutcome::ok(json!({
                 "uri": p.uri,
                 "username": p.username,
                 "displayName": p.display_name,
-            })),
-            Err(e) => ApiOutcome::err(format!("Couldn't load profile: {e}")),
+            }))
+        }
+    })
+}
+
+async fn playlist_contents(
+    api: &ApiClient,
+    viewer: Option<&str>,
+    uri: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<ApiOutcome, String> {
+    let sp = SpClient::new(api.clone());
+    let page = if uri == COLLECTION_TRACKS_URI || uri == LIKED_SONGS_URI {
+        load_liked_songs_for(&sp, api, viewer).await
+    } else {
+        load_playlist_for(&sp, api, uri, viewer).await
+    }
+    .map_err(failed("Couldn't load playlist"))?;
+    let total = page.tracks.len();
+    let (range, limit) = window(offset, limit, total);
+    let start = range.start;
+    let items: Vec<Value> = range
+        .map(|i| track_json(&page.tracks[i], page.uids.get(i).map(String::as_str)))
+        .collect();
+    let own = page.owner.eq_ignore_ascii_case("You")
+        || viewer.is_some_and(|u| page.owner_id.eq_ignore_ascii_case(u));
+    Ok(ApiOutcome::ok(json!({
+        "uri": page.uri,
+        "name": page.title,
+        "description": page.description,
+        "owner": {
+            "uri": if page.owner_id.is_empty() { String::new() } else { format!("spotify:user:{}", page.owner_id) },
+            "username": page.owner_id,
+            "displayName": page.owner,
         },
+        "isOwnedBySelf": own,
+        "canAdd": own,
+        "images": images_json(&page.art),
+        "offset": start,
+        "limit": limit,
+        "totalLength": total,
+        "unfilteredTotalLength": page.total_tracks.max(total as u64),
+        "items": items,
+    })))
+}
+
+async fn playlist_remove(
+    api: &ApiClient,
+    viewer: Option<&str>,
+    uri: String,
+    items: Vec<PlaylistRemoveItem>,
+) -> Result<ApiOutcome, String> {
+    expect_playlist(&uri)?;
+    let mut uids = Vec::new();
+    // Songs named without the id of their row, which has to be looked up first.
+    let mut unresolved = HashSet::new();
+    let mut affected = Vec::new();
+    for item in items.into_iter().take(1000) {
+        if !item.uri.is_empty() {
+            affected.push(item.uri.clone());
+        }
+        if !item.uid.is_empty() {
+            uids.push(item.uid);
+        } else if !item.uri.is_empty() {
+            unresolved.insert(item.uri);
+        }
+    }
+    if !unresolved.is_empty() {
+        let page = load_playlist_for(&SpClient::new(api.clone()), api, &uri, viewer)
+            .await
+            .map_err(failed("Couldn't resolve playlist tracks"))?;
+        uids.extend(
+            page.tracks
+                .iter()
+                .zip(page.uids)
+                .filter(|(track, uid)| unresolved.contains(&track.uri) && !uid.is_empty())
+                .map(|(_, uid)| uid),
+        );
+    }
+    let mut seen = HashSet::new();
+    uids.retain(|u| seen.insert(u.clone()));
+    if uids.is_empty() {
+        return Ok(ApiOutcome::ok(json!({ "removed": 0 })));
+    }
+    for chunk in uids.chunks(100) {
+        actions::remove_from_playlist(api, &uri, chunk)
+            .await
+            .map_err(failed("Couldn't remove tracks from playlist"))?;
+    }
+    Ok(ApiOutcome::ok(json!({ "removed": uids.len() }))
+        .refresh([Route::item(&uri), Route::library()])
+        .notice(ChangeNotice::Playlist { uri, operation: "remove", uris: affected }))
+}
+
+/// Sorts Liked Songs, which come newest first. Any order but `ASC` is descending.
+fn sort_tracks(tracks: &mut [Track], field: Option<&str>, order: Option<&str>) {
+    let ascending = order.is_some_and(|o| o.eq_ignore_ascii_case("ASC"));
+    let mut sort_by = |key: fn(&Track) -> &str| {
+        tracks.sort_by(|a, b| {
+            let ord = key(a).to_lowercase().cmp(&key(b).to_lowercase());
+            if ascending { ord } else { ord.reverse() }
+        })
+    };
+    match field.unwrap_or("").to_ascii_uppercase().as_str() {
+        "ADDED_AT" if ascending => tracks.reverse(),
+        "NAME" | "TITLE" => sort_by(|t| &t.title),
+        "ARTIST" => sort_by(|t| &t.artist_names),
+        _ => (),
     }
 }

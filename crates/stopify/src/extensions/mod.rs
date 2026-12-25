@@ -12,6 +12,7 @@ use std::time::SystemTime;
 mod bridge;
 mod engine;
 mod ui;
+use ui::fields::Act;
 
 const README: &str = include_str!("README.md");
 const EXAMPLES: [(&str, &str); 3] = [
@@ -1339,12 +1340,7 @@ impl Desk {
                 ui.space(4.);
 
                 // Snapshot user playlists once for `playlist` setting pickers.
-                let user_playlists: Vec<(String, String)> = this
-                    .library()
-                    .iter()
-                    .filter(|i| i.kind == LibraryKind::Playlist)
-                    .map(|i| (i.uri.clone(), i.name.clone()))
-                    .collect();
+                let user_playlists = this.playlist_choices();
 
                 // Collect snapshot of extensions to render without borrowing `this` mutably inside iteration.
                 let items: Vec<(String, String, String, String, String, bool, Vec<&'static str>, bool)> = this
@@ -1367,15 +1363,8 @@ impl Desk {
                     })
                     .collect();
 
-                let mut switch = None;
-                let mut reload_file: Option<String> = None;
-                let mut clear_file: Option<String> = None;
-                let mut remove_file: Option<(String, String)> = None;
-                let mut open_log: Option<(String, String)> = None;
-                let mut setting_updates: Vec<(u64, String, Value)> = Vec::new();
-                let mut setting_actions: Vec<(u64, String)> = Vec::new();
-
                 for (file, name, desc, version, author, bundled, perms, needs_more) in items {
+                    let mut acts = Vec::new();
                     let is_on = this.extra.extensions.iter().any(|e| e.file == file);
                     let run_info = this
                         .extensions
@@ -1388,7 +1377,7 @@ impl Desk {
                     let has_settings = run_info.as_ref().is_some_and(|(_, _, _, s)| !s.is_empty());
 
                     if this.keyed_switch(ui, &file, &name, is_on) {
-                        switch = Some((file.clone(), !is_on));
+                        acts.push(Act::Enable(!is_on));
                     }
 
                     // Metadata + status + permissions summary line.
@@ -1447,16 +1436,16 @@ impl Desk {
                             }
                         }
                         if is_on && action(ui, tr("Reload"), Icon::Repeat, false) {
-                            reload_file = Some(file.clone());
+                            acts.push(Act::Reload);
                         }
                         if action(ui, tr("Log"), Icon::Info, false) {
-                            open_log = Some((file.clone(), name.clone()));
+                            acts.push(Act::ShowLog);
                         }
                         if action(ui, tr("Clear data"), Icon::Trash, false) {
-                            clear_file = Some(file.clone());
+                            acts.push(Act::ClearData);
                         }
                         if !bundled && action(ui, tr("Remove"), Icon::Close, false) {
-                            remove_file = Some((file.clone(), name.clone()));
+                            acts.push(Act::Remove);
                         }
                     });
 
@@ -1471,56 +1460,18 @@ impl Desk {
                                         run_id,
                                         &fields,
                                         &user_playlists,
-                                        &mut setting_updates,
-                                        &mut setting_actions,
+                                        &mut acts,
                                     );
                                 });
                             }
                         }
                     }
                     ui.space(4.);
-                }
-
-                for (run_id, id, value) in setting_updates {
-                    this.extensions.send_setting_change(run_id, &id, value);
-                }
-                for (run_id, id) in setting_actions {
-                    this.extensions.send_setting_action(run_id, &id);
-                }
-                if let Some((file, on)) = switch {
-                    this.enable_extension(&file, on);
-                }
-                if let Some(file) = reload_file {
-                    this.extensions.reload(&file);
-                    ui.ctx.toast(Some(Icon::Check), tr("Extension reloaded"));
-                }
-                if let Some(file) = clear_file {
-                    this.extensions.clear_storage(&file);
-                    ui.ctx.toast(Some(Icon::Check), tr("Extension data cleared"));
-                }
-                if let Some((file, name)) = remove_file {
-                    this.enable_extension(&file, false);
-                    this.extensions.expanded.remove(&file);
-                    match this.extensions.remove_file(&file) {
-                        Ok(()) => ui.ctx.toast(Some(Icon::Check), tf("Removed “{name}”", &[("name", &name)])),
-                        Err(_) => ui.ctx.toast(Some(Icon::Warning), tr("Couldn’t remove this extension")),
+                    for act in acts {
+                        this.carry_out(ui.ctx, &file, &name, act);
                     }
                 }
-                if let Some((file, name)) = open_log {
-                    let body = this.extensions.read_log(&file);
-                    this.popup(
-                        ui.ctx,
-                        menus::Menu::Message {
-                            run: None,
-                            title: format!("{name} — Log"),
-                            from: file,
-                            body,
-                            sections: Vec::new(),
-                            buttons: Vec::new(),
-                            progress: None,
-                        },
-                    );
-                }
+
                 settings::setting_hint(ui, tr("You can also drag and drop a .js file onto this window to install it."));
             },
         );

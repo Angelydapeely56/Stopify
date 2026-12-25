@@ -1658,31 +1658,6 @@ pub fn parse_artist(v: &Value, uri: &str) -> ArtistPage {
                 .and_then(Value::as_u64)
         })
         .sum::<u64>();
-    fn min_year(v: &Value) -> Option<u32> {
-        let mut best: Option<u32> = None;
-        match v {
-            Value::Object(map) => {
-                if let Some(y) = map.get("year").and_then(Value::as_u64) {
-                    let y = y as u32;
-                    best = Some(best.map_or(y, |b| b.min(y)));
-                }
-                for val in map.values() {
-                    if let Some(y) = min_year(val) {
-                        best = Some(best.map_or(y, |b| b.min(y)));
-                    }
-                }
-            }
-            Value::Array(items) => {
-                for val in items {
-                    if let Some(y) = min_year(val) {
-                        best = Some(best.map_or(y, |b| b.min(y)));
-                    }
-                }
-            }
-            _ => {}
-        }
-        best
-    }
     let early_year = min_year(a.pointer("/discography").unwrap_or(&Value::Null));
     let editorial_playlists = a
         .pointer("/relatedContent/featuringV2/items")
@@ -2024,6 +1999,33 @@ pub async fn load_artist(pf: &Pathfinder, uri: &str) -> Result<ArtistPage, Spoti
     Ok(parse_artist(&v, uri))
 }
 
+/// The earliest `year` anywhere inside `v`.
+fn min_year(v: &Value) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    match v {
+        Value::Object(map) => {
+            if let Some(y) = map.get("year").and_then(Value::as_u64) {
+                let y = y as u32;
+                best = Some(best.map_or(y, |b| b.min(y)));
+            }
+            for val in map.values() {
+                if let Some(y) = min_year(val) {
+                    best = Some(best.map_or(y, |b| b.min(y)));
+                }
+            }
+        }
+        Value::Array(items) => {
+            for val in items {
+                if let Some(y) = min_year(val) {
+                    best = Some(best.map_or(y, |b| b.min(y)));
+                }
+            }
+        }
+        _ => {}
+    }
+    best
+}
+
 /// Finds the earliest release year by reading the tail page of the artist's
 /// discography. Returns `None` when the query is unavailable.
 pub async fn load_artist_first_year(
@@ -2033,31 +2035,6 @@ pub async fn load_artist_first_year(
 ) -> Option<u32> {
     let offset = total.saturating_sub(10);
     let v = pf.artist_discography_all(uri, offset, 10).await.ok()?;
-    fn min_year(v: &Value) -> Option<u32> {
-        let mut best: Option<u32> = None;
-        match v {
-            Value::Object(map) => {
-                if let Some(y) = map.get("year").and_then(Value::as_u64) {
-                    let y = y as u32;
-                    best = Some(best.map_or(y, |b| b.min(y)));
-                }
-                for val in map.values() {
-                    if let Some(y) = min_year(val) {
-                        best = Some(best.map_or(y, |b| b.min(y)));
-                    }
-                }
-            }
-            Value::Array(items) => {
-                for val in items {
-                    if let Some(y) = min_year(val) {
-                        best = Some(best.map_or(y, |b| b.min(y)));
-                    }
-                }
-            }
-            _ => {}
-        }
-        best
-    }
     min_year(v.pointer("/data/artistUnion/discography/all").unwrap_or(&v))
 }
 
@@ -2253,9 +2230,6 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
             .unwrap_or("");
         let mut track = parse_track(data, fallback);
         track.added_at = parse_added_at(it);
-        if track.art.sources.is_empty() && !page.art.sources.is_empty() {
-            // keep empty so the loader can fall back to the first track's art
-        }
         page.uids.push(
             it.get("uid")
                 .and_then(|u| u.as_str())
@@ -2267,24 +2241,51 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
     items.len()
 }
 
+/// Loads the pages after the first one, a few at a time, and returns them in order. `step` is the
+/// length of the first page.
+async fn later_pages(
+    pf: &Pathfinder,
+    operation: &'static str,
+    step: u64,
+    total: u64,
+    variables: impl Fn(u64) -> Value,
+) -> Result<Vec<Value>, SpotifyError> {
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut set = tokio::task::JoinSet::new();
+    for offset in (step..total).step_by(step as usize) {
+        let pf = pf.clone();
+        let sem = sem.clone();
+        let variables = variables(offset);
+        set.spawn(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|_| SpotifyError::Io(std::io::Error::other("pagination cancelled")))?;
+            Ok::<_, SpotifyError>((offset, pf.web(operation, variables).await?))
+        });
+    }
+    let mut pages = Vec::with_capacity(set.len());
+    while let Some(res) = set.join_next().await {
+        pages.push(res.map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))??);
+    }
+    pages.sort_by_key(|(offset, _)| *offset);
+    Ok(pages.into_iter().map(|(_, v)| v).collect())
+}
+
 async fn fetch_graphql_playlist_page(
     pf: &Pathfinder,
     uri: &str,
 ) -> Result<PlaylistPage, SpotifyError> {
     let gql_uri = gql_playlist_uri(uri).to_string();
     let limit = 500u64;
-    let first = pf
-        .web(
-            "fetchPlaylist",
-            serde_json::json!({
-                "uri": gql_uri,
-                "offset": 0u64,
-                "limit": limit,
-                "enableWatchFeedEntrypoint": false,
-                "includeEpisodeContentRatingsV2": false
-            }),
-        )
-        .await?;
+    let variables = |offset: u64| serde_json::json!({
+        "uri": gql_uri,
+        "offset": offset,
+        "limit": limit,
+        "enableWatchFeedEntrypoint": false,
+        "includeEpisodeContentRatingsV2": false
+    });
+    let first = pf.web("fetchPlaylist", variables(0)).await?;
     let pl0 = first
         .pointer("/data/playlistV2")
         .filter(|p| p.get("__typename").and_then(|t| t.as_str()) == Some("Playlist"))
@@ -2303,41 +2304,7 @@ async fn fetch_graphql_playlist_page(
     let raw_count = parse_graphql_playlist_page(pl0, &mut page);
     let mut offset = raw_count as u64;
     if raw_count > 0 && offset < total {
-        let step = raw_count as u64;
-        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-        let mut set = tokio::task::JoinSet::new();
-        for next_offset in (step..total).step_by(step as usize) {
-            let pf = pf.clone();
-            let gql_uri = gql_uri.clone();
-            let sem = sem.clone();
-            set.spawn(async move {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| SpotifyError::Io(std::io::Error::other("pagination cancelled")))?;
-                let v = pf
-                    .web(
-                        "fetchPlaylist",
-                        serde_json::json!({
-                            "uri": gql_uri,
-                            "offset": next_offset,
-                            "limit": limit,
-                            "enableWatchFeedEntrypoint": false,
-                            "includeEpisodeContentRatingsV2": false
-                        }),
-                    )
-                    .await?;
-                Ok::<(u64, Value), SpotifyError>((next_offset, v))
-            });
-        }
-        let mut pages = Vec::with_capacity(set.len());
-        while let Some(res) = set.join_next().await {
-            let (off, v) = res
-                .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))??;
-            pages.push((off, v));
-        }
-        pages.sort_by_key(|(off, _)| *off);
-        for (_, v) in pages {
+        for v in later_pages(pf, "fetchPlaylist", offset, total, variables).await? {
             let Some(pl) = v
                 .pointer("/data/playlistV2")
                 .filter(|p| p.get("__typename").and_then(|t| t.as_str()) == Some("Playlist"))
@@ -2388,12 +2355,8 @@ fn parse_graphql_library_tracks_page(page: &Value, tracks: &mut Vec<Track>) -> u
 
 async fn fetch_graphql_library_tracks(pf: &Pathfinder) -> Result<Vec<Track>, SpotifyError> {
     let limit = 500u64;
-    let first = pf
-        .web(
-            "fetchLibraryTracks",
-            serde_json::json!({ "offset": 0u64, "limit": limit }),
-        )
-        .await?;
+    let variables = |offset: u64| serde_json::json!({ "offset": offset, "limit": limit });
+    let first = pf.web("fetchLibraryTracks", variables(0)).await?;
     let page0 = first
         .pointer("/data/me/library/tracks")
         .ok_or_else(|| SpotifyError::Status {
@@ -2409,34 +2372,7 @@ async fn fetch_graphql_library_tracks(pf: &Pathfinder) -> Result<Vec<Track>, Spo
     let raw_count = parse_graphql_library_tracks_page(page0, &mut tracks);
     let offset = raw_count as u64;
     if raw_count > 0 && offset < total {
-        let step = raw_count as u64;
-        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-        let mut set = tokio::task::JoinSet::new();
-        for next_offset in (step..total).step_by(step as usize) {
-            let pf = pf.clone();
-            let sem = sem.clone();
-            set.spawn(async move {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| SpotifyError::Io(std::io::Error::other("pagination cancelled")))?;
-                let v = pf
-                    .web(
-                        "fetchLibraryTracks",
-                        serde_json::json!({ "offset": next_offset, "limit": limit }),
-                    )
-                    .await?;
-                Ok::<(u64, Value), SpotifyError>((next_offset, v))
-            });
-        }
-        let mut pages = Vec::with_capacity(set.len());
-        while let Some(res) = set.join_next().await {
-            let (off, v) = res
-                .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))??;
-            pages.push((off, v));
-        }
-        pages.sort_by_key(|(off, _)| *off);
-        for (_, v) in pages {
+        for v in later_pages(pf, "fetchLibraryTracks", offset, total, variables).await? {
             let Some(page) = v.pointer("/data/me/library/tracks") else {
                 continue;
             };
@@ -2747,23 +2683,19 @@ pub async fn load_library_folder(
     folder: Option<&str>,
 ) -> Result<LibraryV3, SpotifyError> {
     let limit = 100u64;
-    let first = pf
-        .web(
-            "libraryV3",
-            serde_json::json!({
-                "filters": null,
-                "order": null,
-                "textFilter": null,
-                "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "PRERELEASES_V2", "EVENTS"],
-                "limit": limit,
-                "offset": 0u64,
-                "flatten": false,
-                "expandedFolders": null,
-                "folderUri": folder,
-                "includeFoldersWhenFlattening": true
-            }),
-        )
-        .await?;
+    let variables = |offset: u64| serde_json::json!({
+        "filters": null,
+        "order": null,
+        "textFilter": null,
+        "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "PRERELEASES_V2", "EVENTS"],
+        "limit": limit,
+        "offset": offset,
+        "flatten": false,
+        "expandedFolders": null,
+        "folderUri": folder,
+        "includeFoldersWhenFlattening": true
+    });
+    let first = pf.web("libraryV3", variables(0)).await?;
     let lib0 = first.pointer("/data/me/libraryV3").unwrap_or(&Value::Null);
     let raw_items = lib0
         .get("items")
@@ -2775,46 +2707,7 @@ pub async fn load_library_folder(
     let offset = raw_items as u64;
     if raw_items > 0 && offset < total {
         out.items.reserve((total - offset) as usize);
-        let step = raw_items as u64;
-        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-        let mut set = tokio::task::JoinSet::new();
-        for next_offset in (step..total).step_by(step as usize) {
-            let pf = pf.clone();
-            let folder = folder.map(str::to_owned);
-            let sem = sem.clone();
-            set.spawn(async move {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| SpotifyError::Io(std::io::Error::other("pagination cancelled")))?;
-                let v = pf
-                    .web(
-                        "libraryV3",
-                        serde_json::json!({
-                            "filters": null,
-                            "order": null,
-                            "textFilter": null,
-                            "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "PRERELEASES_V2", "EVENTS"],
-                            "limit": limit,
-                            "offset": next_offset,
-                            "flatten": false,
-                            "expandedFolders": null,
-                            "folderUri": folder,
-                            "includeFoldersWhenFlattening": true
-                        }),
-                    )
-                    .await?;
-                Ok::<(u64, Value), SpotifyError>((next_offset, v))
-            });
-        }
-        let mut pages = Vec::with_capacity(set.len());
-        while let Some(res) = set.join_next().await {
-            let (off, v) = res
-                .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))??;
-            pages.push((off, v));
-        }
-        pages.sort_by_key(|(off, _)| *off);
-        for (_, v) in pages {
+        for v in later_pages(pf, "libraryV3", offset, total, variables).await? {
             let page = parse_library_v3_page(&v, viewer);
             out.total_count = page.total_count.max(out.total_count);
             let empty = page.items.is_empty();

@@ -275,7 +275,7 @@ pub(super) async fn apply(
     match endpoint {
         "transfer" | "play" => {
             let sel = if endpoint == "transfer" {
-                Selection::transfer(c, timestamp())?
+                Selection::transfer(c, now_ms())?
             } else {
                 Selection::play(c)
             };

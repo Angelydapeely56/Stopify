@@ -366,9 +366,8 @@ impl Storage {
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let tmp = self.path.with_extension("tmp");
-        if serde_json::to_vec(&self.all).is_ok_and(|b| std::fs::write(&tmp, b).is_ok()) {
-            let _ = std::fs::rename(tmp, &self.path);
+        if let Ok(bytes) = serde_json::to_vec(&self.all) {
+            stopify_core::util::replace_file(&self.path, bytes);
         }
     }
 }

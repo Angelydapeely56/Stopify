@@ -4,7 +4,8 @@
 //! A client keeps the proxy it was built with.
 
 use crate::error::SpotifyError;
-use crate::login::{form_encode, read_private, write_private};
+use crate::login::{read_private, write_private};
+use crate::util::percent_encode;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -92,7 +93,7 @@ impl ProxySettings {
         }
         let url = reqwest::Url::parse(&format!("http://{host}:{}", self.port)).ok()?;
         let login = if self.mode.has_login() && !(self.username.is_empty() && self.password.is_empty()) {
-            format!("{}:{}@", form_encode(&self.username), form_encode(&self.password))
+            format!("{}:{}@", percent_encode(&self.username), percent_encode(&self.password))
         } else {
             String::new()
         };

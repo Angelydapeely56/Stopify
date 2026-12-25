@@ -193,7 +193,7 @@ impl Desk {
         clicked
     }
 
-    fn modal_left(&mut self, ui: &mut Ui, p: &ArtistPage, width: f32) {
+    fn modal_left(&mut self, ui: &mut Ui, p: &ArtistPage) {
         let num_big = |ui: &mut Ui, value: u64, label: &str| {
             let b = row(ui, 62.);
             text(
@@ -310,7 +310,6 @@ impl Desk {
                 "https://support.spotify.com/content-policy-reporting/".into(),
             ));
         }
-        let _ = width;
     }
 
     pub fn artist_modal(&mut self, ctx: &mut Context) {
@@ -608,7 +607,7 @@ impl Desk {
                                     lui.mask = mask;
                                     lui.opacity = opacity;
                                     lui.surface = surface;
-                                    self.modal_left(&mut lui, p, left_w);
+                                    self.modal_left(&mut lui, p);
                                     let left_h = lui.used().height();
                                     let mut rui = Ui::new(
                                         ui.ctx,
@@ -634,7 +633,7 @@ impl Desk {
                                         }
                                     }
                                     ui.space(18.);
-                                    self.modal_left(ui, p, w);
+                                    self.modal_left(ui, p);
                                 }
                             } else if let Some(why) = self.errors.get(&Route::item(&m.uri)).copied() {
                                 lower(ui);

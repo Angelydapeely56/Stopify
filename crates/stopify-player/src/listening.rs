@@ -718,7 +718,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blends::engine;
+    use crate::engine::blends::engine;
     use PlayerCommand::*;
 
     fn track(id: &str) -> Track {

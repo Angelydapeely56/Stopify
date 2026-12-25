@@ -1,5 +1,6 @@
 use crate::error::SpotifyError;
 use crate::login::{load_stored_session, persist_rotation};
+use crate::util::{now_ms, percent_encode};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ring::rand::SystemRandom;
@@ -10,7 +11,6 @@ use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
@@ -224,7 +224,7 @@ pub async fn refresh_plain(refresh_token: &str) -> Result<RefreshedToken, Spotif
         .build()?;
     let body = format!(
         "grant_type=refresh_token&refresh_token={}&client_id={}",
-        form_encode(refresh_token),
+        percent_encode(refresh_token),
         CLIENT_ID
     );
     let resp = client
@@ -276,13 +276,6 @@ pub async fn refresh_plain(refresh_token: &str) -> Result<RefreshedToken, Spotif
 
 pub async fn refresh_with_dpop(dbrts: &Dbrts) -> Result<RefreshedToken, SpotifyError> {
     dpop_refresh(dbrts, Some(&dbrts.nonce)).await
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 struct SessionState {
@@ -627,7 +620,7 @@ async fn post_token(
     let proof = make_dpop_proof(&dbrts.pem_private_key, nonce)?;
     let body = format!(
         "grant_type=refresh_token&refresh_token={}&client_id={}",
-        form_encode(&dbrts.refresh_token),
+        percent_encode(&dbrts.refresh_token),
         CLIENT_ID
     );
     let client = crate::proxy::client_builder()
@@ -654,17 +647,6 @@ fn header_value(headers: &reqwest::header::HeaderMap, name: &str) -> Option<Stri
         .get(name)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
-}
-
-fn form_encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{:02X}", b),
-        })
-        .collect()
 }
 
 /// ES256 DPoP JWT per RFC 9449. Signature converted from DER to raw R||S.
@@ -701,10 +683,7 @@ pub fn make_dpop_proof(pem_private_key: &str, nonce: Option<&str>) -> Result<Str
     rng.fill(&mut random)
         .map_err(|_| SpotifyError::Io(std::io::Error::other("dpop rng")))?;
     let jti: String = random.iter().map(|b| format!("{:02x}", b)).collect();
-    let iat = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let iat = now_ms() / 1000;
     let mut claims = json!({
         "jti": jti,
         "htm": "POST",
@@ -776,10 +755,8 @@ fn der_ecdsa_to_raw(der: &[u8]) -> Result<Vec<u8>, SpotifyError> {
 }
 
 // --- minimal protobuf wire parser for dbrts ---
-
-#[allow(dead_code)]
 enum FieldValue<'a> {
-    Varint(u64),
+    Varint,
     Bytes(&'a [u8]),
 }
 
@@ -816,7 +793,10 @@ fn parse_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, SpotifyError> {
         let num = (key >> 3) as u32;
         let wire = (key & 7) as u8;
         let value = match wire {
-            0 => FieldValue::Varint(read_varint(buf, &mut pos)?),
+            0 => {
+                read_varint(buf, &mut pos)?;
+                FieldValue::Varint
+            }
             1 => {
                 if pos + 8 > buf.len() {
                     return Err(SpotifyError::Io(std::io::Error::other("protobuf: fixed64")));

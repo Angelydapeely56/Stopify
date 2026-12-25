@@ -22,6 +22,7 @@ pub mod readings;
 pub mod spclient;
 pub mod time_zone;
 pub mod user_data;
+pub mod util;
 mod proto;
 
 pub use auth::{AccessToken, AuthSession, Dbrts};

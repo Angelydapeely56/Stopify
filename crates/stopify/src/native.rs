@@ -11,6 +11,89 @@ use windows::{
     Win32::{Media::MediaFoundation::*, System::Com::*, UI::Shell::*},
 };
 
+/// Asks with the first dialog tool of the desktop that is installed.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn run_dialog(zenity: &[&str], kdialog: &[&str]) -> Option<String> {
+    [("zenity", zenity), ("kdialog", kdialog)].into_iter().find_map(|(bin, args)| {
+        let out = std::process::Command::new(bin).args(args).output().ok()?;
+        printed_path(out)
+    })
+}
+
+/// Asks with a `choose …` command of AppleScript.
+#[cfg(target_os = "macos")]
+fn run_dialog(choose: &str) -> Option<String> {
+    let script = format!("POSIX path of ({choose})");
+    let out = std::process::Command::new("osascript").args(["-e", &script]).output().ok()?;
+    printed_path(out)
+}
+
+#[cfg(not(windows))]
+fn printed_path(out: std::process::Output) -> Option<String> {
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !path.is_empty()).then_some(path)
+}
+
+#[cfg(windows)]
+fn run_dialog(options: FILEOPENDIALOGOPTIONS) -> Option<String> {
+    // A fresh STA avoids inheriting a media worker's MTA.
+    std::thread::spawn(move || unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
+        let _apt = Apartment;
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).ok()?;
+        dialog.Show(None).ok()?;
+        let path = dialog
+            .GetResult()
+            .ok()?
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        text
+    })
+    .join()
+    .ok()
+    .flatten()
+}
+
+pub fn pick_folder() -> Option<String> {
+    #[cfg(windows)]
+    return run_dialog(FOS_PICKFOLDERS);
+    #[cfg(target_os = "macos")]
+    return run_dialog(&format!(
+        r#"choose folder with prompt "{}""#,
+        crate::i18n::tr("Choose a music folder")
+    ));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    run_dialog(&["--file-selection", "--directory"], &["--getexistingdirectory", "."])
+}
+
+pub fn pick_image() -> Option<String> {
+    #[cfg(windows)]
+    return run_dialog(FOS_FILEMUSTEXIST);
+    #[cfg(target_os = "macos")]
+    return run_dialog(r#"choose file with prompt "Choose cover image""#);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    run_dialog(
+        &["--file-selection", "--file-filter=Images | *.png *.jpg *.jpeg"],
+        &["--getopenfilename", ".", "*.png *.jpg *.jpeg"],
+    )
+}
+
+pub fn pick_extension() -> Option<String> {
+    #[cfg(windows)]
+    return run_dialog(FOS_FILEMUSTEXIST);
+    #[cfg(target_os = "macos")]
+    return run_dialog(r#"choose file with prompt "Choose extension (.js)""#);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    run_dialog(
+        &["--file-selection", "--file-filter=JavaScript | *.js"],
+        &["--getopenfilename", ".", "*.js"],
+    )
+}
+
 /// Every track needs a few short-lived buffers of many megabytes. After the
 /// first ones glibc raises its mmap threshold and serves the rest from
 /// per-thread arenas, which rarely shrink. A fixed threshold keeps large
@@ -28,45 +111,6 @@ pub fn tune_allocator() {
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn tune_allocator() {}
-
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn pick_folder() -> Option<String> {
-    use std::process::Command;
-    for (bin, args) in [
-        ("zenity", vec!["--file-selection", "--directory"]),
-        ("kdialog", vec!["--getexistingdirectory", "."]),
-    ] {
-        let Ok(out) = Command::new(bin).args(args).output() else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !path.is_empty() {
-            return Some(path);
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "macos")]
-pub fn pick_folder() -> Option<String> {
-    use std::process::Command;
-    let script = format!(
-        r#"POSIX path of (choose folder with prompt "{}")"#,
-        crate::i18n::tr("Choose a music folder")
-    );
-    let out = Command::new("osascript")
-        .args(["-e", script.as_str()])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!path.is_empty()).then_some(path)
-}
 
 #[cfg(not(windows))]
 pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
@@ -103,134 +147,6 @@ impl Drop for Media {
             let _ = MFShutdown();
         }
     }
-}
-
-#[cfg(windows)]
-pub fn pick_folder() -> Option<String> {
-    // A fresh STA avoids inheriting a media worker's MTA.
-    std::thread::spawn(|| unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
-        let _apt = Apartment;
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog
-            .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
-            .ok()?;
-        dialog.Show(None).ok()?;
-        let path = dialog
-            .GetResult()
-            .ok()?
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .ok()?;
-        let text = path.to_string().ok();
-        CoTaskMemFree(Some(path.0.cast()));
-        text
-    })
-    .join()
-    .ok()
-    .flatten()
-}
-
-#[cfg(windows)]
-pub fn pick_image() -> Option<String> {
-    std::thread::spawn(|| unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
-        let _apt = Apartment;
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog
-            .SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST)
-            .ok()?;
-        dialog.Show(None).ok()?;
-        let path = dialog
-            .GetResult()
-            .ok()?
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .ok()?;
-        let text = path.to_string().ok();
-        CoTaskMemFree(Some(path.0.cast()));
-        text
-    })
-    .join()
-    .ok()
-    .flatten()
-}
-
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn pick_image() -> Option<String> {
-    use std::process::Command;
-    for (bin, args) in [
-        ("zenity", vec!["--file-selection", "--file-filter=Images | *.png *.jpg *.jpeg"]),
-        ("kdialog", vec!["--getopenfilename", ".", "*.png *.jpg *.jpeg"]),
-    ] {
-        let Ok(out) = Command::new(bin).args(args).output() else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !path.is_empty() {
-            return Some(path);
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "macos")]
-pub fn pick_image() -> Option<String> {
-    use std::process::Command;
-    let script = r#"POSIX path of (choose file with prompt "Choose cover image")"#;
-    let out = Command::new("osascript")
-        .args(["-e", script])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!path.is_empty()).then_some(path)
-}
-
-#[cfg(windows)]
-pub fn pick_extension() -> Option<String> {
-    pick_image()
-}
-
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn pick_extension() -> Option<String> {
-    use std::process::Command;
-    for (bin, args) in [
-        ("zenity", vec!["--file-selection", "--file-filter=JavaScript | *.js"]),
-        ("kdialog", vec!["--getopenfilename", ".", "*.js"]),
-    ] {
-        let Ok(out) = Command::new(bin).args(args).output() else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !path.is_empty() {
-            return Some(path);
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "macos")]
-pub fn pick_extension() -> Option<String> {
-    use std::process::Command;
-    let script = r#"POSIX path of (choose file with prompt "Choose extension (.js)")"#;
-    let out = Command::new("osascript")
-        .args(["-e", script])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!path.is_empty()).then_some(path)
 }
 
 #[cfg(windows)]

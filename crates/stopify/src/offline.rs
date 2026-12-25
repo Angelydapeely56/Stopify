@@ -461,7 +461,7 @@ impl Desk {
         else {
             return shift;
         };
-        let (label, tip) = (DownloadButton::Active { done, total, canceling }).labels();
+        let (label, tip) = download_labels(done, total, canceling);
         let b = sub(a, a.width() * 0.5 - 16., 56., 32., 32.);
         let id = ui.make_id("rail-download");
         let r = ui.interact(id, b, Sense::Click);
