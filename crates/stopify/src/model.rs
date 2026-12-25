@@ -350,8 +350,8 @@ impl LyricMode {
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloseBehavior {
-    #[default]
     MinimizeToTray,
+    #[default]
     Quit,
 }
 /// How the library column shows what is saved.
@@ -1414,7 +1414,7 @@ mod tests {
     fn frame_rate_limit_defaults_to_adaptive() {
         let extras: Extras = serde_json::from_str("{}").unwrap();
         assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
-        assert_eq!(extras.close_behavior, CloseBehavior::MinimizeToTray);
+        assert_eq!(extras.close_behavior, CloseBehavior::Quit);
         assert_eq!(extras.audio_quality, AudioQuality::Auto);
         assert_eq!(extras.artwork, ArtworkQuality::Default);
         assert_eq!(extras.language, None);

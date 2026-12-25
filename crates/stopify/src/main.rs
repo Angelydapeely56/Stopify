@@ -760,7 +760,7 @@ impl App for Stopify {
             ctx.request_repaint();
             return false;
         }
-        let minimize = self.desk.as_ref().is_none_or(|d| {
+        let minimize = self.desk.as_ref().is_some_and(|d| {
             d.extra.close_behavior == CloseBehavior::MinimizeToTray
                 && !d.updater.installed
                 && !d.updater.restarting()
