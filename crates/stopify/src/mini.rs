@@ -388,10 +388,12 @@ impl MiniLyricsCache{
         if self.path.is_some()&&!self.requested{self.requested=true;self.ready=false;}
         self.poll(ctx)
     }
-    pub fn request_path(&mut self,path:Option<PathBuf>){
+    #[cfg(test)]
+    fn request_path(&mut self,path:Option<PathBuf>){
         self.set_path(path);self.requested=true;self.ready=false;
     }
-    pub fn load_path(&mut self,ctx:&mut Context,path:Option<PathBuf>)->LyricsPanel{
+    #[cfg(test)]
+    fn load_path(&mut self,ctx:&mut Context,path:Option<PathBuf>)->LyricsPanel{
         self.set_path(path);self.poll(ctx)
     }
     fn set_path(&mut self,path:Option<PathBuf>){

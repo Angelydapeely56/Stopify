@@ -749,7 +749,6 @@ impl Output {
         rate: u32,
         title: &str,
         lost: Arc<AtomicBool>,
-        #[allow(unused_mut)]
         mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Result<Stream, String> {
         match self {

@@ -127,8 +127,7 @@ fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
     if !version_newer(&release.tag_name, CURRENT_VERSION) {
         return Ok(None);
     }
-    let tag = release.tag_name.trim().to_string();
-    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    let version = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let wanted = asset_name(&version);
     let asset = release
         .assets
@@ -153,7 +152,6 @@ fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
         .map_err(|e| format!("checksum download: {e}"))?;
     let sha256 = checksum_from_sums(&sums, &asset.name)
         .ok_or_else(|| format!("no checksum for {}", asset.name))?;
-    let _ = tag;
     Ok(Some(UpdateRelease {
         version,
         asset: asset.name.clone(),
@@ -200,8 +198,7 @@ struct DownloadProgress {
     paused: AtomicBool,
     cancel: AtomicBool,
 }
-
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum StagedInstall {
     ReplaceExe {
         stage: PathBuf,

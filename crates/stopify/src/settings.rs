@@ -117,10 +117,6 @@ impl Find {
 }
 
 impl Desk {
-    pub fn settings_group(&self, ui: &mut Ui, label: &str) {
-        self.settings_group_with(ui, label, "")
-    }
-
     pub fn settings_group_with(&self, ui: &mut Ui, label: &str, subtitle: &str) {
         ui.space(12.);
         let has_sub = !subtitle.is_empty();

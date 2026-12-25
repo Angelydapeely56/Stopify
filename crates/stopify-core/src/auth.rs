@@ -755,10 +755,8 @@ fn der_ecdsa_to_raw(der: &[u8]) -> Result<Vec<u8>, SpotifyError> {
 }
 
 // --- minimal protobuf wire parser for dbrts ---
-
-#[allow(dead_code)]
 enum FieldValue<'a> {
-    Varint(u64),
+    Varint,
     Bytes(&'a [u8]),
 }
 
@@ -795,7 +793,10 @@ fn parse_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, SpotifyError> {
         let num = (key >> 3) as u32;
         let wire = (key & 7) as u8;
         let value = match wire {
-            0 => FieldValue::Varint(read_varint(buf, &mut pos)?),
+            0 => {
+                read_varint(buf, &mut pos)?;
+                FieldValue::Varint
+            }
             1 => {
                 if pos + 8 > buf.len() {
                     return Err(SpotifyError::Io(std::io::Error::other("protobuf: fixed64")));
