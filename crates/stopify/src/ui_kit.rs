@@ -685,6 +685,10 @@ pub fn download_ring(p: &mut Painter<'_>, center: Vec2, radius: f32, width: f32,
     }
 }
 pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool) -> bool {
+    icon_hover(ui, key, a, i, label, on, |ui, r| tooltip(ui.ctx, r.id, r.rect, label))
+}
+
+pub fn icon_hover(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool, hover: impl FnOnce(&mut Ui, &Response)) -> bool {
     let (r, h) = hit(ui, key, a, label);
     let d = press(ui, &r);
     let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SMOOTH);
@@ -739,7 +743,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     };
     p.icon(a.center(), size, i, muted.lerp(txt, h).lerp(c, t));
     if r.hovered && !label.is_empty() {
-        tooltip(ui.ctx, r.id, r.rect, label)
+        hover(ui, &r)
     }
     r.clicked()
 }

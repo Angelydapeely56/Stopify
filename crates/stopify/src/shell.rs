@@ -50,6 +50,9 @@ impl Desk {
         } else if self.v.search_history_open {
             self.v.search_history_open = false;
             ctx.set_focus(None)
+        } else if self.v.collection_tools.lyrics.open && (self.v.expanded || self.v.pane == Pane::Lyrics) {
+            self.v.collection_tools.lyrics = Default::default();
+            ctx.set_focus(None)
         } else if self.v.playlist_find_typing {
             self.close_playlist_find(ctx)
         } else if self.v.library_typing {
@@ -178,6 +181,18 @@ impl Desk {
             }
         }
         if self.v.editing {
+            return;
+        }
+        if command(ctx, Key::Char('j')) {
+            self.jump_to_playing(ctx);
+            return;
+        }
+        if command(ctx, Key::Char('h')) {
+            self.go(Route::Listening);
+            return;
+        }
+        if command(ctx, Key::Char('z')) {
+            if !self.undo_song_removal(ctx) { self.undo_playback(ctx); }
             return;
         }
         if self.can_mini_player() {
@@ -716,7 +731,7 @@ impl Desk {
                 if old_a > 0.001 {
                     if let Some(old_route) = self.v.prev_route.clone() {
                         let old_page = self.v.prev_page.clone();
-                        if old_page.is_some() || matches!(old_route, Route::Settings | Route::Extensions(_)) {
+                        if old_page.is_some() || matches!(old_route, Route::Settings | Route::Listening | Route::Extensions(_)) {
                             let base_opacity = (1. - t) * chrome;
                             ui.add_enabled(false, |ui| {
                                 ui.opacity = (base_opacity * old_a).clamp(0., 1.);

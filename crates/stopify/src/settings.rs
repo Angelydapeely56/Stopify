@@ -3,7 +3,7 @@ use super::*;
 use std::cell::Cell;
 use menus::Menu;
 
-const SHORTCUTS: [(&str, &str); 15] = [
+const SHORTCUTS: [(&str, &str); 18] = [
     ("Space", "Play or pause"),
     ("Ctrl ← →", "Previous or next"),
     ("Shift ← →", "5 seconds back or ahead"),
@@ -12,6 +12,9 @@ const SHORTCUTS: [(&str, &str); 15] = [
     ("Ctrl ↑ ↓", "Volume"),
     ("M", "Mute"),
     ("Ctrl K", "Search"),
+    ("Ctrl J", "Jump to current song"),
+    ("Ctrl H", "Listening history"),
+    ("Ctrl Z", "Undo removal or playback change"),
     ("Alt ← →", "Back or forward"),
     ("L", "Lyrics"),
     ("Q", "Queue"),
@@ -238,15 +241,18 @@ impl Desk {
         if show(SettingsTab::General) {
             self.general_settings(ui);
             self.connect_settings(ui);
+            self.listening_settings(ui);
             self.home_settings(ui);
         }
         if show(SettingsTab::Audio) {
             self.sound_settings(ui);
             self.playback_settings(ui);
+            self.everyday_settings(ui);
             self.lyrics_settings(ui);
         }
         if show(SettingsTab::Appearance) {
             self.appearance_settings(ui);
+            self.schedule_settings(ui);
         }
         if show(SettingsTab::Performance) {
             self.performance_settings(ui);

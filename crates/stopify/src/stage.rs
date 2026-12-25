@@ -182,11 +182,11 @@ impl Desk {
                 }
             });
         if let Some(output) = change {
-            self.extra.switch_eq_output(output);
+            self.switch_output_profile(output);
             self.v.eq = Default::default();
             self.player.equalizer().configure(self.extra.eq_config());
             self.player
-                .send(PlayerCommand::SetOutput(self.extra.output.clone()));
+                .send(PlayerCommand::SetOutput(self.output_for_player()));
             self.save();
         }
     }

@@ -12,6 +12,7 @@ pub enum Route {
     Item(String, u64),
     Recents(u64),
     Files,
+    Listening,
     Settings,
     /// Extensions gallery (`""`) or a single extension's detail page (`"<file>"`).
     Extensions(String),
@@ -622,6 +623,10 @@ impl TrackColumns {
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
+    pub everyday: everyday::Preferences,
+    pub device_profiles: device_profiles::Profiles,
+    pub collection_tools: collection_tools::Preferences,
+    pub no_local_history: bool,
     pub bar_tools: BarTools,
     pub track_columns: TrackColumns,
     pub open_pane: Pane,
@@ -869,6 +874,10 @@ impl StripInertia {
 }
 #[derive(Default)]
 pub struct View {
+    pub everyday: everyday::View,
+    pub device_profiles: device_profiles::Monitor,
+    pub collection_tools: collection_tools::View,
+    pub listening: listening::Listening,
     #[cfg(all(test, feature = "lab"))]
     pub test_interface: Option<std::path::PathBuf>,
     pub card_seq: u64,
@@ -1259,7 +1268,7 @@ fn parse_iso_seconds(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - i64::from(m <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -1268,7 +1277,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;

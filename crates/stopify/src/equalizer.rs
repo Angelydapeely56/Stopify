@@ -229,18 +229,16 @@ impl Extras {
     pub fn validate_eq(&mut self) {
         self.restore_profile(self.profile());
     }
-    pub fn switch_eq_output(&mut self, id: Option<String>) {
-        if self.output == id {
-            return;
-        }
-        self.eq_devices
-            .insert(self.output.clone().unwrap_or_default(), self.profile());
-        self.output = id;
+    #[cfg(test)]
+    fn switch_eq_output(&mut self, id: Option<String>) {
+        let old = std::mem::replace(&mut self.output, id.clone());
+        self.switch_device_eq(old.as_deref().unwrap_or_default(), id.as_deref().unwrap_or_default());
+    }
+    pub(crate) fn switch_device_eq(&mut self, old: &str, target: &str) {
+        if old == target { return; }
+        self.eq_devices.insert(old.to_owned(), self.profile());
         // A new output starts with the current sound, then remembers its own edits.
-        if let Some(p) = self
-            .eq_devices
-            .remove(self.output.as_deref().unwrap_or_default())
-        {
+        if let Some(p) = self.eq_devices.remove(target) {
             self.restore_profile(p)
         }
     }

@@ -399,6 +399,7 @@ impl Desk {
         })
     }
     fn spotify_bar(&mut self, ui: &mut Ui, a: Rect) {
+        self.player_wheel(ui, a);
         let speaking = self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some());
         if speaking {
             self.v.seek = None;
@@ -408,7 +409,7 @@ impl Desk {
         let art = sub(a, 12., 12., 56., 56.);
         self.now_cover(ui, art);
         let r = hit(ui, "expand", art, tr("Expand player")).0;
-        if r.clicked() {
+        if r.clicked() && !self.v.expanded {
             if self.editing_mix() {
                 self.request_mix_action(mixer::MixAction::ExpandPlayer, ui.ctx);
             } else {

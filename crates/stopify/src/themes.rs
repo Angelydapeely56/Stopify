@@ -207,7 +207,7 @@ impl Desk {
     pub fn theme_settings(&mut self, ui: &mut Ui) {
         let expanded = self.v.all_themes;
         let a = row(ui, cards_height(ui.available_width(), expanded));
-        if let Some(id) = cards(ui, a, &self.extra.theme, expanded) {
+        if let Some(id) = cards(ui, a, self.effective_theme(), expanded) {
             self.set_theme(ui.ctx, id);
         }
         let custom = self.extra.theme == "custom";
@@ -312,6 +312,7 @@ impl Desk {
     }
 
     pub fn set_theme(&mut self, ctx: &mut Context, id: &str) {
+        self.manual_theme();
         self.extra.theme = id.to_owned();
         css::set_preset(id, self.extra.custom_colors);
         self.save();
