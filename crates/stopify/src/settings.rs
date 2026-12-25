@@ -705,11 +705,13 @@ impl Desk {
             para(ui, tr("Spotify’s terms apply when you use its service. For information about how Spotify handles your data, see its privacy policy."));
             ui.hyperlink(tr("Spotify Terms of Use"), "https://www.spotify.com/legal/end-user-agreement/");
             ui.hyperlink(tr("Spotify Privacy Policy"), "https://www.spotify.com/legal/privacy-policy/");
-            para(ui, tr("Stopify is based on Rustify. The app’s source code is available under the MIT License and comes without warranty. Some bundled resources have separate terms."));
-            ui.hyperlink(tr("PlayPlay resource credits"), "https://github.com/Angelydapeely56/rustify-custom/blob/main/crates/stopify-core/src/playplay/data/NOTICE.md");
-            ui.hyperlink(tr("Lyrics dictionary licenses"), "https://github.com/Angelydapeely56/rustify-custom/blob/main/crates/stopify-core/src/readings/data/NOTICE.md");
-            for paragraph in include_str!("../../../LICENSE").replace("\r\n", "\n").trim().split("\n\n") {
-                para(ui, paragraph);
+            para(ui, tr("Stopify’s source code is available under the MIT License and comes without warranty. Some bundled resources have separate terms."));
+            ui.hyperlink(tr("PlayPlay resource credits"), "https://github.com/Angelydapeely56/Stopify/blob/main/crates/stopify-core/src/playplay/data/NOTICE.md");
+            ui.hyperlink(tr("Lyrics dictionary licenses"), "https://github.com/Angelydapeely56/Stopify/blob/main/crates/stopify-core/src/readings/data/NOTICE.md");
+            if self.fold(ui, "mit-license", tr("View MIT license"), "") {
+                for paragraph in include_str!("../../../LICENSE").replace("\r\n", "\n").trim().split("\n\n") {
+                    para(ui, paragraph);
+                }
             }
         }
         let u = row(ui, 42.);
