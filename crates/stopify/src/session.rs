@@ -2270,7 +2270,6 @@ impl Desk {
                     }
                 }
                 Event::ExtensionTracks(run, id, tracks, to) => self.extension_tracks(run, id, tracks, to),
-                Event::ExtensionReply(run, id, outcome) => self.extension_reply(run, id, outcome),
                 Event::PickedExtension(Some(path)) => self.install_extension(ctx, std::path::Path::new(&path)),
                 Event::PickedExtension(None) => (),
                 Event::PickedBackground(Some(path)) => self.set_custom_background(ctx, Some(&path)),

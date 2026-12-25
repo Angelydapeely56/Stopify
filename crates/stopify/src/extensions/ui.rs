@@ -159,9 +159,9 @@ impl Desk {
             });
             self.v.editing |= r.focused;
 
-            let add_w = button_width(ui, tr("Add extension…"), 13.5, 40., 140.);
-            let folder_w = button_width(ui, tr("Open folder"), 13.5, 40., 124.);
-            let reload_w = button_width(ui, tr("Reload all"), 13.5, 40., 116.);
+            let add_w = button_width(ui, tr("Add extension…"), 13.5, 56., 152.);
+            let folder_w = button_width(ui, tr("Open folder"), 13.5, 52., 130.);
+            let reload_w = button_width(ui, tr("Reload all"), 13.5, 52., 122.);
             let mut rx = bar.width();
             rx -= reload_w;
             if pill(

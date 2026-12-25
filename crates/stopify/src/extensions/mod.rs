@@ -361,6 +361,8 @@ pub struct Extensions {
     pub list: Vec<Found>,
     runs: Vec<Run>,
     calls: (mpsc::Sender<(u64, Call)>, mpsc::Receiver<(u64, Call)>),
+    /// Completed Spotify host bridge calls; drained on every tick (even when covered or minimized).
+    replies: (mpsc::Sender<(u64, u64, ApiOutcome)>, mpsc::Receiver<(u64, u64, ApiOutcome)>),
     /// Calls that need a window, from while there was none.
     later: Vec<(u64, Call)>,
     waker: Option<Waker>,
@@ -380,6 +382,7 @@ impl Default for Extensions {
             list: Vec::new(),
             runs: Vec::new(),
             calls: mpsc::channel(),
+            replies: mpsc::channel(),
             later: Vec::new(),
             waker: None,
             last: 0,
@@ -817,17 +820,22 @@ impl Desk {
         if let (Some(ctx), None) = (&ctx, &self.extensions.waker) {
             self.extensions.waker = ctx.waker()
         }
-        let settings = self.route == Route::Settings && ctx.is_some();
-        if self.extra.extensions.is_empty() && self.extensions.runs.is_empty() && !settings {
+        let viewing_extensions =
+            matches!(self.route, Route::Settings | Route::Extensions(_)) && ctx.is_some();
+        if self.extra.extensions.is_empty() && self.extensions.runs.is_empty() && !viewing_extensions {
             return;
         }
-        self.extensions.look(Duration::from_secs(if settings { 1 } else { 3 }));
+        self.extensions.look(Duration::from_secs(if viewing_extensions { 1 } else { 3 }));
         // Local playback goes on without frames, and `audio` is from the last one.
         let audio = if self.v.connect_remote.is_empty() { self.local.clone() } else { self.audio.clone() };
         self.tell_extensions(&audio);
         let wanted = std::mem::take(&mut self.extra.extensions);
         self.extensions.follow(&wanted);
         self.extra.extensions = wanted;
+        let replies: Vec<_> = self.extensions.replies.1.try_iter().take(200).collect();
+        for (run, id, outcome) in replies {
+            self.extension_reply(run, id, outcome);
+        }
         let mut calls = std::mem::take(&mut self.extensions.later);
         calls.extend(self.extensions.calls.1.try_iter().take(200));
         if !calls.is_empty() {
@@ -931,7 +939,27 @@ impl Desk {
             );
             return;
         }
-        self.jobs.extension_api(run, id, req);
+        let api = self.jobs.api.clone();
+        let user = self.jobs.user.clone();
+        let tx = self.extensions.replies.0.clone();
+        let waker = self.extensions.waker.clone();
+        tokio::spawn(async move {
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(60),
+                execute_api(api, user, req),
+            )
+            .await
+            .unwrap_or_else(|_| ApiOutcome {
+                result: Err("The Spotify request took too long".into()),
+                refresh: Vec::new(),
+                notice: None,
+                likes_delta: None,
+            });
+            let _ = tx.send((run, id, outcome));
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
     }
     fn extension_call(&mut self, ctx: Option<&mut Context>, run: u64, call: Call) {
         let Some(r) = self.extensions.run(run) else { return };

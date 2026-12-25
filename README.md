@@ -1,73 +1,131 @@
 <div align="center">
 
-<img src="assets/logo-256.png" width="112" alt="">
+<img src="assets/logo-256.png" width="112" alt="Stopify logo">
 
 # Stopify
 
-A Spotify player for Windows that opens fast and looks the way you want.
+**A fast, native Spotify desktop client for Windows — built in Rust with zero browser overhead.**
 
-[**Download**](../../releases/latest) · [Extensions](crates/stopify/src/extensions/README.md) · [Report a problem](../../issues)
+[![Latest Release](https://img.shields.io/github/v/release/Angelydapeely56/Stopify?style=flat-square&color=1db954&label=release)](https://github.com/Angelydapeely56/Stopify/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square)](#install)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square)](#build-from-source)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+[**Download Latest**](../../releases/latest) · [Features](#features) · [Extensions](#extensions) · [Build from Source](#build-from-source) · [Report a Problem](../../issues)
 
 </div>
 
-![The home page of Stopify in the glass look](docs/images/home.webp)
+<p align="center">
+  <img src="docs/images/home.webp" alt="Stopify Home page in Liquid Glass look">
+</p>
 
-Stopify plays your Spotify library in an app of its own. You sign in with your account, and your playlists, liked songs, podcasts and recommendations are there. It is written in Rust and draws its own interface, so there is no browser running behind the window.
+Stopify plays your Spotify library in a lightweight native app of its own. Sign in with your Spotify account to access your playlists, Liked Songs, podcasts, recommendations, and Connect devices — rendered directly on the GPU in Rust with no Chromium or Electron process running in the background.
 
-## Two looks
+---
 
-Pick the glass look above, or one that feels like the Spotify desktop app. Both come with 15 themes, and you can switch whenever you like.
+## Highlights
 
-![An album in the Spotify look](docs/images/spotify.webp)
+| | |
+| :--- | :--- |
+| **Fast cold startup & low resource use** | Native Rust UI with parallel GPU shader compilation, background system font loading, and smart frame/artwork caching. |
+| **Two layouts, 15 themes & custom wallpapers** | Switch instantly between **Liquid Glass** and a classic **Spotify** desktop layout, with 15 built-in themes and custom background images with adjustable dimming. |
+| **Dedicated Extensions tab** | Sandboxed QuickJS runtime supporting Spicetify-style and native `Stopify.*` APIs, Grid/List catalog views, rich detail pages, inline settings, and drag-and-drop `.js` install. |
+| **Audiophile playback controls** | Gapless playback, up to 12s crossfade, loudness normalization, 6- or 12-band equalizer with live spectrum, and Lossless audio support (with Premium). |
+| **Clean desktop ergonomics** | Remembers window size & maximized state, closes cleanly on `X` (or minimizes to tray if preferred), and checks for updates quietly with a dismissible sidebar banner. |
 
-## Things you’ll use every day
+---
 
-**Songs that flow.** Let one song fade into the next, for up to 12 seconds, or play an album without gaps between the tracks.
+## Two Looks, 15 Themes & Custom Wallpapers
 
-**No sudden jumps in volume.** Songs are brought to about the same loudness, so a quiet one isn’t followed by one that hurts. You choose between Loud, Normal and Quiet.
+Pick the translucent **Liquid Glass** look above, or switch to a familiar **Spotify** desktop layout anytime. Both styles include **15 built-in themes** plus **Custom background** wallpaper support in **Settings → Appearance → Theme** with an adjustable **Background dim** slider.
 
-**Your phone as the remote.** Music plays on the computer, you’re in bed. Open Spotify on your phone, tap the devices button and choose this computer. Now you can skip, change the volume and edit the queue from there.
+<p align="center">
+  <img src="docs/images/spotify.webp" alt="Album view in the classic Spotify look">
+</p>
 
-**Lyrics that follow along.** Word by word when the song has them, and in the Latin alphabet too for Japanese, Korean and Chinese.
+<p align="center">
+  <img src="docs/images/themes.webp" alt="Themes and appearance settings">
+</p>
 
-![Lyrics that follow the song](docs/images/lyrics.webp)
+---
 
-**A home page without clutter.** Move the sections you like to the top and turn off the rest.
+## Features
 
-![Choosing what the home page shows](docs/images/sections.webp)
+### Playback & Audio
+- **Songs that flow:** Gapless album playback and smooth crossfade up to 12 seconds.
+- **Consistent volume:** Loudness normalization (**Loud**, **Normal**, or **Quiet**) prevents sudden volume jumps between tracks.
+- **6- or 12-band Equalizer:** Built-in presets, audio effects, and a live real-time frequency spectrum.
+- **Spotify Connect:** Use your phone as a remote — pick this computer from the Devices menu to skip tracks, control volume, and edit the queue.
 
-**An equalizer that shows what it does.** Six bands, or twelve if you want to get into it, with presets, effects and a live spectrum.
+<p align="center">
+  <img src="docs/images/equalizer.webp" alt="Stopify equalizer with live spectrum">
+</p>
 
-![The equalizer with a live spectrum](docs/images/equalizer.webp)
+### Lyrics & Discovery
+- **Word-by-word synced lyrics:** Follows along syllable by syllable when available, including Latin romanization for Japanese, Korean, and Chinese tracks.
+- **Customizable Home page:** Reorder the sections you care about to the top and hide the rest.
+- **Fast track & album navigation:** Click a song title in the now-playing bar to jump directly to its album (or single page), or click the album cover in the **Details** panel to open the full release.
 
-There’s also a mini player, downloads for offline listening, music files from your own disk, a sleep timer, media keys and shortcuts, and an interface in 13 languages.
+<p align="center">
+  <img src="docs/images/lyrics.webp" alt="Word-by-word synced lyrics">
+</p>
 
-![Themes in Settings](docs/images/themes.webp)
+<p align="center">
+  <img src="docs/images/sections.webp" alt="Customizing Home page sections">
+</p>
 
-## Install
+### Built for Everyday Desktop Use
+- **Offline downloads** & **local music files** from disk
+- **Mini-player**, **sleep timer**, global **media keys**, and customizable **keyboard shortcuts**
+- **Window state persistence** — remembers your window dimensions and maximized state across restarts
+- **Non-intrusive updates** — checks quietly in the background and shows a dismissible update banner in the sidebar (never auto-updates without you clicking)
+- **Full in-app changelog** — view complete release notes anytime from **Settings → About → What's new**
+- **13 interface languages**
 
-1. Download `Setup.exe` from the [latest release](../../releases/latest), or `Portable.exe` if you’d rather not install anything.
-2. Open it. The files aren’t signed yet, so Windows may warn you about an unknown publisher. Choose **More info**, then **Run anyway**, if you trust the download.
-3. Sign in with your Spotify account.
-
-You need Windows 10 or 11 and a Spotify account. Some songs, and Lossless, need Premium.
+---
 
 ## Extensions
 
-Stopify runs small JavaScript files that add features. Their interface has the same names as Spicetify’s, so simple extensions often work as they are.
+Stopify includes a dedicated **Extensions** tab (accessible from the Library header or top bar) with **Grid / List** views, live search, and rich detail pages showing descriptions, preview galleries, usage examples, permissions, active shortcuts/buttons, and inline native settings.
+
+Extensions run inside a sandboxed **QuickJS** engine (never exposing your Spotify credentials) with both **Spicetify-compatible** APIs and native **`Stopify.*`** APIs:
+- `Stopify.playlists`, `Stopify.library`, `Stopify.catalog` (capability-gated with `@permission library, playlists`)
+- `Stopify.settings.define(...)` for native UI toggles, text/secret inputs, selects, sliders, playlist pickers, and action buttons
+- `Stopify.ui.showModal(...)` for multi-section interactive modals with live progress bars
+- `Spicetify.Player`, `Topbar`, `Playbar`, `ContextMenu`, `Keyboard`, `localStorage`, and `fetch()` (with `@permission network`)
 
 ```js
-// @name Skip short songs
+// @name Skip Short Songs
+// @description Automatically skips tracks shorter than 60 seconds.
+// @category Playback
+// @icon SkipForward
 Spicetify.Player.addEventListener("songchange", () => {
-    if (Spicetify.Player.getDuration() < 60_000) Spicetify.Player.next();
+  if (Spicetify.Player.getDuration() > 0 && Spicetify.Player.getDuration() < 60_000) {
+    Spicetify.Player.next();
+  }
 });
 ```
 
-Drop the file on the window and turn it on in Settings. The [extension guide](crates/stopify/src/extensions/README.md) has the rest. Extensions can see what you play and control the player, so only turn on ones you trust.
+Drag and drop any `.js` file onto the Stopify window (or click **Add extension…** in the **Extensions** tab), review its permissions, and toggle it on. Read the full [Extension Authoring Guide](crates/stopify/src/extensions/README.md) for all APIs and metadata headers.
 
-## Build it yourself
+> [!NOTE]
+> Extensions can see what you play and — if granted permissions — access the internet or modify playlists. Only enable extensions you trust.
 
-You need [Rust](https://rustup.rs) and, on Windows, the C++ build tools of Visual Studio.
+---
+
+## Install
+
+1. Download **`Stopify-x.x.x-Setup.exe`** from the [latest release](../../releases/latest), or **`Stopify-x.x.x-Portable.exe`** if you prefer a portable build with no installer.
+2. Run the executable. Because builds are not code-signed yet, Windows SmartScreen may show an unknown publisher warning — click **More info → Run anyway** if you trust the download. (You can also verify integrity against `SHA256SUMS.txt` on the release page.)
+3. Sign in with your Spotify account.
+
+**Requirements:** Windows 10 or 11 and a Spotify account. Some features (including Lossless playback and on-demand playback controls) require Spotify Premium.
+
+---
+
+## Build from Source
+
+Requires [Rust](https://rustup.rs) and the **Visual Studio C++ Build Tools** on Windows.
 
 ```bash
 git clone https://github.com/Angelydapeely56/Stopify.git
@@ -75,16 +133,26 @@ cd Stopify
 cargo build --release -p stopify
 ```
 
-The app ends up in `target/release`. Run the tests with `cargo test -p stopify`.
+The compiled executable is output to `target/release/Stopify.exe`.
 
-## Good to know
+Run the test suite with:
 
-Stopify is an independent project. It isn’t made, approved or supported by Spotify, and Spotify is a trademark of Spotify AB. Apps like this one may go against Spotify’s terms of use, so it’s your call whether to use it with your account.
+```bash
+cargo test --locked -p rust-glass -p stopify
+```
 
-Found a bug? Open an [issue](../../issues) and paste what **Copy debug info** in Settings gives you. It has no account, file or song names in it.
+---
 
-The artists, songs and covers in the pictures are made up.
+## Good to Know
+
+- **Independent project:** Stopify is not made, endorsed, or supported by Spotify. Spotify is a trademark of Spotify AB. Third-party clients may violate Spotify's terms of use; using Stopify with your account is your own choice.
+- **Bug reports:** Open an [issue](../../issues) and paste the output of **Copy debug info** from **Settings → About**. It never includes your account credentials, local file paths, or song names.
+- All artists, songs, and album covers shown in screenshots are fictional placeholders.
+
+---
 
 ## License
 
-Stopify is under the [MIT license](LICENSE), which also names whose work it builds on. A few parts have terms of their own, listed next to them: [PlayPlay resources](crates/stopify-core/src/playplay/data/NOTICE.md) (CC BY-NC-SA 4.0, not for commercial use) and the [dictionaries for lyrics](crates/stopify-core/src/readings/data/NOTICE.md).
+Stopify is released under the [MIT License](LICENSE). A few bundled components carry their own terms, documented alongside them:
+- [PlayPlay resources](crates/stopify-core/src/playplay/data/NOTICE.md) (CC BY-NC-SA 4.0, non-commercial)
+- [Lyrics reading dictionaries](crates/stopify-core/src/readings/data/NOTICE.md)
