@@ -46,6 +46,10 @@ fn local_time() -> (i64, u16) {
     }
 }
 
+pub(crate) fn today() -> i64 {
+    local_time().0
+}
+
 pub(crate) fn local_hour() -> u8 {
     (local_time().1 / 60) as u8
 }
@@ -285,6 +289,11 @@ impl Listening {
         }
     }
 
+    /// Songs heard on `day` or later. Skipped ones do not count.
+    pub(crate) fn played_since(&self, day: i64) -> HashSet<&str> {
+        self.plays.iter().rev().take_while(|p| p.day >= day).filter(|p| !p.skipped).map(|p| p.uri.as_str()).collect()
+    }
+
     fn recent(&self) -> Vec<String> {
         self.plays.iter().rev().take(500).map(|p| p.uri.clone()).collect()
     }
@@ -304,10 +313,14 @@ impl Desk {
         let enabled = !self.extra.no_local_history;
         let local = self.remote_target().is_none();
         let log = &mut self.v.listening;
+        let was_loading = log.loading;
         if !cfg!(any(test, feature = "lab")) {
             log.poll(&self.jobs.user, &self.player, enabled);
         }
         log.observe(&self.local, enabled && local, Instant::now());
+        if was_loading && !log.loading {
+            self.place_own_sections();
+        }
     }
 
     pub fn listening_settings(&mut self, ui: &mut Ui) {

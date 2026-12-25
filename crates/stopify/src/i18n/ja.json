@@ -364,6 +364,7 @@
  "For noisy places. The loudest moments are limited, which may cost some audio quality.": "騒がしい場所向け。大きな音は抑えられるため、音質が少し下がることがあります。",
  "For quiet places. No effect on audio quality.": "静かな場所向け。音質への影響はありません。",
  "For your Windows account  ·  {version}": "お使いのWindowsアカウント用  ·  {version}",
+ "Forgotten favorites": "忘れていたお気に入り",
  "Forward": "進む",
  "Frame rate limit": "フレームレートの上限",
  "Frequency response": "周波数特性",

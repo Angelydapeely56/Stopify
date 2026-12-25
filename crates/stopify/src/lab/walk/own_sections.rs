@@ -3,7 +3,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs STOPIFY_FIXTURE and a GPU"]
-async fn home_shows_new_releases() {
+async fn home_has_sections_of_its_own() {
     let mut w = Walk::new(NORMAL).await;
     for skin in [Skin::Glass, Skin::Spotify] {
         w.app.0.set_skin(&mut w.host.ctx, skin);
@@ -23,5 +23,10 @@ async fn home_shows_new_releases() {
         let route = w.desk().route.clone();
         let Some(Page::Cards(page)) = w.desk().pages.get(&route).map(AsRef::as_ref) else { panic!("{route:?}") };
         assert_eq!((page.title.as_str(), page.cards.len()), ("New releases", 6));
+        w.go(Route::home()).await;
+        let Some(Page::Home(h)) = w.desk().pages.get(&Route::home()).cloned().map(Arc::unwrap_or_clone) else { panic!("no home") };
+        let forgotten = h.sections.iter().find(|s| s.title == "Forgotten favorites").expect("a section of old favorites");
+        w.scroll_to(&forgotten.cards[0].title, 300.).await;
+        w.save(&format!("forgotten-{skin:?}"));
     }
 }
