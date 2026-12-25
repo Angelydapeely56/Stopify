@@ -29,7 +29,7 @@ Stopify plays your Spotify library in a lightweight native app of its own. Sign 
 2. Sign in with Spotify and choose **This computer** in the Devices menu for local playback.
 3. Play a playlist. Right-click **Shuffle** to [choose a style](#choose-a-shuffle-style), press **Q** to see your queue or press **Ctrl+H** to see [listening history](#listening-history-and-privacy).
 
-Read the [latest changelog](RELEASE_NOTES.md) or open **Settings → About → What's new** in the app.
+Read the [latest changelog](RELEASE_NOTES.md) or open **Settings → System → About → What's new** in the app.
 
 ## Highlights
 
@@ -130,7 +130,7 @@ Press **Ctrl+H** to search the **Timeline** or open **Listening stats**. See you
 - **Mini-player**, **sleep timer**, global **media keys**, and customizable **keyboard shortcuts**
 - **Window state persistence** — remembers your window dimensions and maximized state across restarts
 - **Non-intrusive updates** — checks quietly in the background and shows a dismissible update banner in the sidebar (never auto-updates without you clicking)
-- **Full in-app changelog** — view complete release notes anytime from **Settings → About → What's new**
+- **Full in-app changelog** — view complete release notes anytime from **Settings → System → About → What's new**
 - **13 interface languages**
 
 ---
@@ -201,7 +201,7 @@ cargo test --locked -p rust-glass -p stopify -p stopify-player -p stopify-audio
 ## Good to Know
 
 - **Independent project:** Stopify is not made, endorsed, or supported by Spotify. Spotify is a trademark of Spotify AB. Third-party clients may violate Spotify's terms of use; using Stopify with your account is your own choice.
-- **Bug reports:** Open an [issue](https://github.com/Angelydapeely56/Stopify/issues) and paste the output of **Copy debug info** from **Settings → About**. It never includes your account credentials, local file paths, or song names.
+- **Bug reports:** Open an [issue](https://github.com/Angelydapeely56/Stopify/issues) and paste the output of **Copy debug info** from **Settings → System → About**. It never includes your account credentials, local file paths, or song names.
 - All artists, songs, and album covers shown in screenshots are fictional placeholders.
 
 ---
