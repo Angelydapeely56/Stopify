@@ -148,6 +148,9 @@ fn day(stamp: &str, year: bool) -> String {
     let month = MONTHS[m - 1];
     if year { format!("{month} {d}, {y}") } else { format!("{month} {d}") }
 }
+fn choice_widths(ui: &mut Ui, labels: &[&str]) -> Vec<f32> {
+    labels.iter().map(|l| ui.ctx.measure(l, 13.5, Weight::Semibold).x + 28.).collect()
+}
 /// Compact cards next to each other.
 fn columns(ui: &Ui) -> usize {
     (ui.available_width() / 310.).floor().clamp(2., 4.) as usize
@@ -192,6 +195,7 @@ impl Desk {
         let draw = |ui: &mut Ui| match (route, p) {
             (Route::Settings, _) => self.settings(ui),
             (Route::Listening, _) => self.listening_page(ui),
+            (Route::Discover, _) => self.discover_page(ui),
             (Route::Extensions(file), _) => self.extensions_page(ui, file),
             (Route::Home(id), _) => self.home(ui, route, id, p),
             (_, None) => self.pending(ui, route),
@@ -1019,6 +1023,7 @@ impl Desk {
             chips.insert(0, (String::new(), tr("All").into()))
         }
         let labels: Vec<_> = chips.iter().map(|c| c.1.as_str()).collect();
+        self.discover_button(ui, &labels);
         let active = chips.iter().position(|c| c.0 == id).unwrap_or(0);
         if let Some(n) = self.choices(ui, "facets", &labels, active) {
             let target = Route::Home(chips[n].0.clone());
@@ -1144,9 +1149,24 @@ impl Desk {
         self.home_body(&mut dui, h);
         dui.used().height()
     }
+    /// Quick discover at the end of the line that `labels` are about to fill, if there is room.
+    fn discover_button(&mut self, ui: &mut Ui, labels: &[&str]) {
+        let Some(seed) = self.discover_seed() else { return };
+        let label = tr("Quick discover");
+        let w = ui.ctx.measure(label, 13.5, Weight::Semibold).x + 52.;
+        let taken: f32 = choice_widths(ui, labels).iter().map(|w| w + 8.).sum();
+        let line = ui.available_width();
+        if taken + 12. + w > line {
+            return;
+        }
+        let at = ui.next_pos();
+        if pill(ui, "discover", rect(at.x + line - w, at.y, w, 32.), label, Some(Icon::Wave), false) {
+            self.start_discover(ui.ctx, seed)
+        }
+    }
     /// A line of choices, one of them taken. Returns another one when it is pressed.
     fn choices(&mut self, ui: &mut Ui, key: &'static str, labels: &[&str], on: usize) -> Option<usize> {
-        let widths: Vec<f32> = labels.iter().map(|l| ui.ctx.measure(l, 13.5, Weight::Semibold).x + 28.).collect();
+        let widths = choice_widths(ui, labels);
         let at = flow(&widths, 8., ui.available_width());
         let a = row(ui, 32. + 40. * at.last().map_or(0, |p| p.1) as f32);
         let mut picked = None;

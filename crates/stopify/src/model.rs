@@ -15,6 +15,8 @@ pub enum Route {
     Releases,
     Files,
     Listening,
+    /// Quick discover.
+    Discover,
     Settings,
     /// Extensions gallery (`""`) or a single extension's detail page (`"<file>"`).
     Extensions(String),
@@ -39,6 +41,10 @@ impl Route {
     }
     pub fn item(u: &str) -> Self {
         Self::Item(if u == LIKED_SONGS_URI { LIKED } else { u }.into(), 0)
+    }
+    /// Whether it shows a [`Page`] that has to be loaded. The others draw what the app knows.
+    pub fn loads(&self) -> bool {
+        !matches!(self, Self::Settings | Self::Listening | Self::Discover | Self::Extensions(_))
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -896,6 +902,7 @@ pub struct View {
     pub revision: u64,
     pub radio_seq: u64,
     pub own: own_sections::OwnSections,
+    pub discover: discover::Discover,
     pub remote_ab: connect::RemoteAbRepeat,
     pub mini_requested: bool,
     pub mini_artwork: mini::MiniArtwork,

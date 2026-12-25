@@ -12,6 +12,7 @@ mod everyday;
 mod device_profiles;
 mod listening;
 mod debug_info;
+mod discover;
 mod display;
 mod dj;
 mod equalizer;

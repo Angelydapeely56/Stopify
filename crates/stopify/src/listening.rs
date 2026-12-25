@@ -216,7 +216,7 @@ impl Listening {
         if self.active.as_ref().is_some_and(|a| a.generation != state.playback_generation) {
             self.finish();
         }
-        if !state.is_playing() || state.audio_loading || state.mix_preview.is_some() {
+        if !state.is_playing() || state.audio_loading || state.mix_preview.is_some() || state.clip {
             if let Some(a) = &mut self.active {
                 a.sample = None;
             }

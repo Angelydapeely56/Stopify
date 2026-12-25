@@ -865,6 +865,8 @@ impl Engine {
         self.dj_levels.clear();
         self.state.dj_level = 0.;
         self.state.now_playing = Some(track.clone());
+        // Not before: until here the clip that ends can still be heard.
+        self.state.clip = self.sessions.in_clip();
         self.state.from_context = self.sessions.once.is_none() && self.queue.from_context();
         self.state.audio_loading = true;
         self.state.playing = false;
@@ -949,7 +951,7 @@ impl Engine {
     /// the command changed playback context / requested a new track.
     pub(crate) fn apply_meta_command(&mut self, cmd: PlayerCommand) -> bool {
         if matches!(&cmd, PlayerCommand::PlayContext { .. } | PlayerCommand::PlayTrack(_)
-            | PlayerCommand::PlayOnce(_) | PlayerCommand::Transfer { .. } | PlayerCommand::Restore { .. }
+            | PlayerCommand::PlayOnce(_) | PlayerCommand::PlayClip { .. } | PlayerCommand::Transfer { .. } | PlayerCommand::Restore { .. }
             | PlayerCommand::Next | PlayerCommand::Previous | PlayerCommand::PlayUpcoming(_)
             | PlayerCommand::ResumeSession(_) | PlayerCommand::Stop) {
             self.reopening_output = false;
@@ -958,7 +960,9 @@ impl Engine {
             self.transfer_sync = None;
         }
         match cmd {
-            PlayerCommand::PlayOnce(track) => return self.play_once(track),
+            PlayerCommand::PlayOnce(track) => return self.play_once(track, None),
+            PlayerCommand::PlayClip { track, start_ms } => return self.play_once(track, Some(start_ms)),
+            PlayerCommand::EndClips => return self.sessions.in_clip() && self.finish_once(),
             PlayerCommand::Undo => return self.undo(),
             PlayerCommand::ResumeSession(i) => return self.resume_session(i),
             PlayerCommand::SetSessionFile(path) => self.set_session_file(path),
@@ -1586,7 +1590,7 @@ impl Engine {
             }
             // Wait out rapid skips, then warm the next track early enough to
             // cover slower links (especially Linux/WSL) before this one ends.
-            if !warmed && !self.sleep_at_end && self.state.playing && self.queue.auto_advance
+            if !warmed && !self.sleep_at_end && !self.state.clip && self.state.playing && self.queue.auto_advance
                 && self.queue.repeat != RepeatMode::Track
                 && (pos >= 1500 || duration_ms.saturating_sub(pos) <= 12000) {
                 warmed = true;

@@ -193,12 +193,19 @@ impl Desk {
         self.v.everyday.automatic = None;
     }
 
-    fn local_action(&mut self, ctx: &mut Context, action: PlayerCommand) {
-        if self.remote_target().is_some() {
+    /// Says so when playback is on another device.
+    pub(crate) fn plays_here(&self, ctx: &mut Context) -> bool {
+        let here = self.remote_target().is_none();
+        if !here {
             ctx.toast(
                 Some(Icon::Info),
                 tr("Switch playback to this computer first."),
             );
+        }
+        here
+    }
+    pub(crate) fn local_action(&mut self, ctx: &mut Context, action: PlayerCommand) {
+        if !self.plays_here(ctx) {
             return;
         }
         self.dj.cancel();

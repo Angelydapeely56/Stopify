@@ -107,7 +107,7 @@ impl Desk {
             self.reload(Route::library());
         }
         let current = self.route.clone();
-        if !matches!(current, Route::Settings | Route::Listening | Route::Extensions(_)) {
+        if current.loads() {
             self.ensure(&current);
         }
         self.save();

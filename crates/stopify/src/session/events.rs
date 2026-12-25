@@ -46,6 +46,7 @@ impl Desk {
                 self.v.artist_years.insert(uri, year);
             }
             Event::Radio(label, context, request, result) => self.radio_loaded(ctx, &label, &context, request, result),
+            Event::Discover(request, result) => self.discover_loaded(ctx, request, result),
             Event::LibraryFolder(folder, request, result) => self.folder_loaded(ctx, &folder, request, result),
             Event::Readings(uri, found) => {
                 self.v.readings.insert(uri, Some(Arc::new(found)));

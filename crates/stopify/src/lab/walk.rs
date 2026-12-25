@@ -7,6 +7,7 @@ use stopify_player::{EqBlend, FilterBlend, VolumeBlend};
 use fixture::{BAD_EMPTY, BAD_ENDLESS, BAD_FIELDS, BAD_HUGE, BAD_OFFLINE};
 use rust_glass::{accessibility::Node, headless::Headless, input::{Event as E, Modifiers}};
 
+mod discover;
 mod own_sections;
 
 const NORMAL: (u32, u32) = (1340, 844);

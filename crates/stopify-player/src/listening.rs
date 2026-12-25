@@ -343,6 +343,8 @@ pub(super) struct ReturnPoint {
     track: Option<Track>,
     position_ms: u64,
     paused: bool,
+    /// It was interrupted by a clip.
+    clip: bool,
 }
 
 enum Undo {
@@ -371,6 +373,10 @@ impl Sessions {
 
     pub(super) fn can_undo(&self) -> bool {
         self.undo.is_some() || self.once.is_some()
+    }
+
+    pub(super) fn in_clip(&self) -> bool {
+        self.once.as_ref().is_some_and(|point| point.clip)
     }
 
     pub(super) fn save(&self, queue: &QueueModel) {
@@ -447,16 +453,17 @@ impl Engine {
             position_ms,
             // A restored context is idle before the user presses Play.
             paused: self.pending.is_none() && !self.state.playing && !self.state.audio_loading,
+            clip: false,
         }
     }
 
-    pub(super) fn play_once(&mut self, track: Track) -> bool {
+    /// `clip` is where a clip begins.
+    pub(super) fn play_once(&mut self, track: Track, clip: Option<u64>) -> bool {
         self.sessions.undo = None;
-        if self.sessions.once.is_none() {
-            self.sessions.once = Some(self.return_point());
-        }
+        let point = self.sessions.once.take().unwrap_or_else(|| self.return_point());
+        self.sessions.once = Some(ReturnPoint { clip: clip.is_some(), ..point });
         self.pending = Some(track);
-        self.pending_seek = None;
+        self.pending_seek = clip;
         self.pending_auto = false;
         self.auto_skips = 0;
         self.sync_queue_state();
@@ -473,6 +480,7 @@ impl Engine {
             self.pending = None;
             self.pending_seek = None;
             self.state.now_playing = None;
+            self.state.clip = false;
             self.state.duration_ms = 0;
             self.state.position_ms = 0;
             self.state.playing = false;
@@ -500,6 +508,7 @@ impl Engine {
             self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
             self.state.duration_ms = track.duration_ms;
             self.state.now_playing = Some(track);
+            self.state.clip = false;
             self.state.from_context = self.queue.from_context();
             self.state.position_ms = point.position_ms;
             self.state.paused = true;
@@ -968,6 +977,38 @@ mod tests {
         e.finish_once();
         assert_eq!(e.pending.unwrap().title, "b");
         assert_eq!(e.pending_seek, Some(0));
+    }
+
+    #[test]
+    fn clips_follow_each_other_and_give_back_what_they_interrupted() {
+        let clip = |name: &str| PlayClip { track: track(name), start_ms: 20_000 };
+        let (mut e, _) = engine();
+        e.apply_meta_command(playlist("one"));
+        e.state.now_playing = e.pending.take();
+        e.state.playing = true;
+        e.state.position_ms = 4_000;
+        assert!(!e.apply_meta_command(EndClips), "there is no clip to end");
+        for name in ["x", "y"] {
+            assert!(e.apply_meta_command(clip(name)));
+            assert_eq!((e.pending.take().unwrap().title.as_str(), e.pending_seek.take()), (name, Some(20_000)));
+            e.begin_track(track(name));
+            assert!(e.state.clip);
+        }
+        assert!(e.apply_meta_command(EndClips));
+        assert!(e.state.clip, "it is heard until the next song begins");
+        let back = e.pending.take().unwrap();
+        assert_eq!((back.title.as_str(), e.pending_seek), ("a", Some(4_000)));
+        e.begin_track(back);
+        assert!(!e.state.clip);
+        e.pending_seek = None;
+
+        // Played in full, it is no clip any more, and the end of the clips does not stop it.
+        e.apply_meta_command(clip("x"));
+        e.apply_meta_command(PlayOnce(track("x")));
+        assert!(!e.sessions.in_clip() && e.pending_seek.is_none());
+        assert!(!e.apply_meta_command(EndClips));
+        assert!(e.finish_once());
+        assert_eq!(e.pending.take().unwrap().title, "a");
     }
 
     #[test]

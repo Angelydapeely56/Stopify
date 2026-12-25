@@ -8,6 +8,8 @@ pub enum Change {
     Follow(String, bool),
     Pin(String, bool),
     Create(String, bool),
+    /// A new playlist with these songs.
+    Collect(String, Vec<String>),
     Edit(String, String, String),
     Public(String, bool),
     Delete(String),
@@ -68,7 +70,7 @@ impl Change {
             Pin(_, true) => tr("Pinned"),
             Pin(_, false) => tr("Unpinned"),
             Create(_, true) => tr("Folder created"),
-            Create(_, false) => tr("Playlist created"),
+            Create(_, false) | Collect(..) => tr("Playlist created"),
             Edit(..) => tr("Changes saved"),
             Public(_, true) => tr("Made public"),
             Public(_, false) => tr("Made private"),
@@ -107,6 +109,11 @@ impl Change {
                 return Ok(Some(
                     actions::create_playlist(a, user, &name, Root::Top).await?,
                 ))
+            }
+            Collect(name, uris) => {
+                let playlist = actions::create_playlist(a, user, &name, Root::Top).await?;
+                actions::add_to_playlist(a, &playlist, &uris, Position::Bottom, None).await?;
+                return Ok(Some(playlist));
             }
             Edit(u, n, _) if u.contains(":folder:") => {
                 actions::rename_folder(a, user, &u, &n).await?

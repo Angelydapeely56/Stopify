@@ -129,6 +129,7 @@ impl Desk {
                 SleepChoice::Cancel => self.clear_sleep(Some(ctx)),
             },
             Do::Radio { label, context, seed } => self.start_radio(ctx, label, context, seed),
+            Do::Discover(seed) => self.start_discover(ctx, seed),
             Do::BlockArtist { uri, name, blocked } => self.block_artist(ctx, uri, &name, blocked),
             Do::Credits(track) => self.open_credits(ctx, *track),
             Do::Cover(u) => self.choose_playlist_cover(ctx, &u),
