@@ -244,6 +244,14 @@ impl Desk {
             self.save()
         }
     }
+    /// Toggles auto-hide (hover-to-reveal) mode for the library sidebar.
+    pub fn toggle_auto_hide_sidebar(&mut self) {
+        self.extra.auto_hide_sidebar = !self.extra.auto_hide_sidebar;
+        // Keep it open while the pointer is still over the button so it hides smoothly on leave.
+        self.v.sidebar_hover_open = self.extra.auto_hide_sidebar;
+        self.v.sidebar_leave_at = None;
+        self.save();
+    }
     /// The library column: search, places, and everything saved.
     pub fn shelf(&mut self, ui: &mut Ui) {
         let a = ui.available();
@@ -277,6 +285,24 @@ impl Desk {
             matches!(self.route, Route::Extensions(_)),
         ) {
             self.visit(Route::extensions());
+        }
+        rx -= 34.;
+        if rx >= 74. {
+            let tip = if self.extra.auto_hide_sidebar {
+                tr("Pin sidebar")
+            } else {
+                tr("Auto-hide sidebar")
+            };
+            if icon(
+                ui,
+                "auto-hide-sidebar",
+                sub(a, rx, 13., 34., 34.),
+                Icon::Pin,
+                tip,
+                self.extra.auto_hide_sidebar,
+            ) {
+                self.toggle_auto_hide_sidebar();
+            }
         }
         self.me(ui, sub(a, a.width() - 46., 15., 30., 30.));
         let b = sub(a, 16., 60., w, 48.);
@@ -672,6 +698,22 @@ impl Desk {
             }
         }
         y += 180.;
+        let tip = if self.extra.auto_hide_sidebar {
+            tr("Pin sidebar")
+        } else {
+            tr("Auto-hide sidebar")
+        };
+        if icon(
+            ui,
+            "auto-hide-sidebar",
+            sub(a, a.width() * 0.5 - 17., y + 2., 34., 34.),
+            Icon::Pin,
+            tip,
+            self.extra.auto_hide_sidebar,
+        ) {
+            self.toggle_auto_hide_sidebar();
+        }
+        y += 38.;
         self.dj_button(sub(a, a.width() * 0.5 - 17., y + 2., 34., 34.));
         if self.dj_access == Some(true) {
             y += 40.
@@ -1074,6 +1116,16 @@ impl Desk {
                         let q = q.clone();
                         self.extra.remember(&q);
                         self.remember_history(recent_item_from_track(t));
+                        if self.current(&t.uri) {
+                            if self.v.recent_start.as_ref().is_some_and(|(uri, at)| uri == &t.uri && ui.ctx.time - *at < 0.45) {
+                                continue;
+                            }
+                            self.toggle();
+                        } else {
+                            self.v.recent_start = Some((t.uri.clone(), ui.ctx.time));
+                            self.single(t);
+                        }
+                        continue;
                     }
                     let ordered: Vec<Track>;
                     let Some(start) = playback_index(playback, src) else { continue };

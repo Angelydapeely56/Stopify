@@ -1056,7 +1056,11 @@ impl Engine {
                 self.publish();
             }
             PlayerCommand::ClearQueue => self.remove_queued(None),
+            PlayerCommand::ClearUpcoming => self.clear_upcoming(),
+            PlayerCommand::ClearContextUpcoming => self.clear_context_upcoming(),
+            PlayerCommand::ClearAutoplay => self.clear_autoplay(),
             PlayerCommand::RemoveQueued(i) => self.remove_queued(Some(i)),
+            PlayerCommand::RemoveUpcoming(source) => self.remove_upcoming(source),
             PlayerCommand::SetOutput(id) => return self.change_output(id, false),
             PlayerCommand::DefaultOutputChanged(id) => return self.change_output(id, true),
             PlayerCommand::SetMix { context_uri, mut blends } => {

@@ -384,14 +384,29 @@ impl Desk {
         let title = tr("Your Library");
         let name = ui.ctx.measure(title, 16., Weight::Bold).x + 36.;
         let (create, create_w) = (tr("Create"), ui.ctx.measure(tr("Create"), 14., Weight::Semibold).x + 48.);
-        let words = w >= name + create_w + 8.;
+        let words = w >= name + create_w + 44.;
         let size = if words { create_w } else { 32. };
-        let (r, h) = hit(ui, "fold", sub(b, 0., 0., name.min(w - size - 8.), 40.), tr("Show covers only"));
+        let (r, h) = hit(ui, "fold", sub(b, 0., 0., name.min((w - size - 44.).max(40.)), 40.), tr("Show covers only"));
         let c = muted_color().lerp(text_color(), h);
         ui.painter().icon(vec2(b.left() + 12., b.center().y), 24., Icon::Library, c);
-        text(ui, sub(b, 32., 0., w - size - 40., 40.), title, 16., Weight::Bold, WHITE);
+        text(ui, sub(b, 32., 0., (w - size - 76.).max(20.), 40.), title, 16., Weight::Bold, WHITE);
         if r.clicked() {
             self.fold_library(true)
+        }
+        let pin_tip = if self.extra.auto_hide_sidebar {
+            tr("Pin sidebar")
+        } else {
+            tr("Auto-hide sidebar")
+        };
+        if icon(
+            ui,
+            "auto-hide-sidebar",
+            sub(b, w - size - 36., 4., 32., 32.),
+            Icon::Pin,
+            pin_tip,
+            self.extra.auto_hide_sidebar,
+        ) {
+            self.toggle_auto_hide_sidebar();
         }
         let c = sub(b, w - size, 4., size, 32.);
         let pressed = if words { pill(ui, "create", c, create, Some(Icon::Plus), false) } else { icon(ui, "create", c, Icon::Plus, tr("Create playlist or folder"), false) };
@@ -429,8 +444,23 @@ impl Desk {
         if icon(ui, "unfold", b, Icon::Library, tr("Open library"), false) {
             self.fold_library(false)
         }
+        let pin_tip = if self.extra.auto_hide_sidebar {
+            tr("Pin sidebar")
+        } else {
+            tr("Auto-hide sidebar")
+        };
+        if icon(
+            ui,
+            "auto-hide-sidebar",
+            sub(a, a.width() * 0.5 - 17., 56., 34., 34.),
+            Icon::Pin,
+            pin_tip,
+            self.extra.auto_hide_sidebar,
+        ) {
+            self.toggle_auto_hide_sidebar();
+        }
         let shift = self.spotify_rail_download(ui, a);
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 60. + shift), max: a.max }, true)
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 96. + shift), max: a.max }, true)
     }
     fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {
         let color = self.cover_color(Some((&song.art, song.color)));

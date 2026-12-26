@@ -438,25 +438,49 @@ impl Desk {
             tr("queued"),
             format_ms(local.queued_duration_ms)
         );
+        let has_upcoming = !local.upcoming.is_empty();
+        let clear_w = if has_upcoming {
+            (ui.ctx.measure(tr("Clear all"), 13., Weight::Semibold).x + 24.).clamp(78., 110.)
+        } else {
+            0.
+        };
+        let undo_w = if local.can_undo { 68. } else { 0. };
+        let buttons_w = clear_w + undo_w + if has_upcoming && local.can_undo { 6. } else { 0. };
         text(
             ui,
-            sub(a, 6., 0., (w - 82.).max(10.), 34.),
+            sub(a, 6., 0., (w - buttons_w - 10.).max(10.), 34.),
             &label,
             13.,
             Weight::Semibold,
             muted_color(),
         );
-        if local.can_undo
-            && pill(
+        let mut bx = w;
+        if has_upcoming {
+            bx -= clear_w;
+            if pill(
+                ui,
+                "clear-all-queue",
+                sub(a, bx, 1., clear_w, 32.),
+                tr("Clear all"),
+                None,
+                false,
+            ) {
+                self.player.send(PlayerCommand::ClearUpcoming);
+            }
+            bx -= 6.;
+        }
+        if local.can_undo {
+            bx -= undo_w;
+            if pill(
                 ui,
                 "undo-playback",
-                sub(a, w - 74., 1., 74., 32.),
+                sub(a, bx, 1., undo_w, 32.),
                 tr("Undo"),
                 None,
                 false,
-            )
-        {
-            self.undo_playback(ui.ctx);
+            ) {
+                self.undo_playback(ui.ctx);
+            }
         }
         let a = row(ui, 36.);
         let half = (a.width() - 6.) * 0.5;

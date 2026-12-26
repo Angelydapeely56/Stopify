@@ -2212,7 +2212,9 @@ impl Desk {
             } else if self.track_blocked(t) {
                 ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
             } else {
-                let page = self.pages.get(&self.route).cloned();
+                let page = (!matches!(self.route, Route::Search(_)))
+                    .then(|| self.pages.get(&self.route).cloned())
+                    .flatten();
                 let context =
                     page.as_deref()
                         .and_then(Page::playback)

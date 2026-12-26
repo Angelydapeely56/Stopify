@@ -264,10 +264,14 @@ struct Live {
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
-    /// Last observed DPI scale factor, used to preserve logical size across monitor DPI changes.
-    last_scale: f64,
-    /// Last observed monitor (position + physical size), used to clamp oversized windows when moving to a smaller monitor.
-    last_monitor: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+    /// Last settled DPI scale factor (before any in-flight monitor transition).
+    settled_scale: f64,
+    /// Last settled monitor (position + physical size).
+    settled_monitor: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+    /// Last settled non-maximized inner size on `settled_monitor`.
+    settled_size: PhysicalSize<u32>,
+    /// Destination monitor detected while a drag is still in progress.
+    pending_monitor: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
 }
 
 /// What outlives a destroyed window, so that images and glyphs are still there in the next one.
@@ -555,9 +559,10 @@ impl<A: App> Host<A> {
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
         self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
-        let last_scale = window.scale_factor();
-        let last_monitor = monitor_key(&window);
-        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None, last_scale, last_monitor })
+        let settled_scale = window.scale_factor().max(0.25);
+        let settled_monitor = monitor_key(&window);
+        let settled_size = window.inner_size();
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None })
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
@@ -598,9 +603,10 @@ impl<A: App> Host<A> {
                 p.config.width = 0;
                 self.app.host_window(window.clone());
                 let Parked { gpu, config, renderer } = p;
-                let last_scale = window.scale_factor();
-                let last_monitor = monitor_key(&window);
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None, last_scale, last_monitor });
+                let settled_scale = window.scale_factor().max(0.25);
+                let settled_monitor = monitor_key(&window);
+                let settled_size = window.inner_size();
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -1086,14 +1092,26 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
             WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
-            WindowEvent::Resized(_) => {}
+            WindowEvent::Resized(new_size) => {
+                if let Some(live) = &mut self.live
+                    && live.pending_monitor.is_none()
+                    && !live.window.is_maximized()
+                    && live.window.fullscreen().is_none()
+                    && new_size.width > 0
+                    && new_size.height > 0
+                {
+                    live.settled_size = new_size;
+                    if live.settled_monitor.is_none() {
+                        live.settled_monitor = monitor_key(&live.window);
+                    }
+                }
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
                 if let Some(live) = &mut self.live {
-                    let old_scale = live.last_scale.max(0.25);
+                    let old_scale = live.settled_scale.max(0.25);
                     let new_scale = scale_factor.max(0.25);
-                    live.last_scale = new_scale;
+                    let old_mon_size = live.settled_monitor.map(|(_, s)| s);
                     let mon = monitor_key(&live.window);
-                    live.last_monitor = mon;
                     let min_size = self.options.min_size;
                     live.window.set_min_inner_size(Some(LogicalSize::new(min_size.0, min_size.1)));
                     if !live.window.is_maximized() && live.window.fullscreen().is_none() {
@@ -1103,40 +1121,39 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                                 cur,
                                 old_scale,
                                 new_scale,
+                                old_mon_size,
                                 mon.map(|(_, s)| s),
                                 min_size,
                             );
                             let _ = inner_size_writer.request_inner_size(target);
+                            live.settled_size = target;
                         }
                     }
+                    live.settled_scale = new_scale;
+                    live.settled_monitor = mon;
+                    live.pending_monitor = None;
                 }
             }
             WindowEvent::Moved(_) => {
                 dirty = false;
                 if let Some(live) = &mut self.live {
                     let mon = monitor_key(&live.window);
-                    if mon != live.last_monitor {
-                        live.last_monitor = mon;
-                        let new_scale = live.window.scale_factor().max(0.25);
-                        live.last_scale = new_scale;
+                    if mon != live.settled_monitor {
                         dirty = true;
                         self.present = true;
-                        if let Some((_, area)) = mon
-                            && !live.window.is_maximized()
-                            && live.window.fullscreen().is_none()
-                        {
-                            let cur = live.window.inner_size();
-                            let fitted = fit_size_for_monitor(
-                                cur,
-                                new_scale,
-                                new_scale,
-                                Some(area),
-                                self.options.min_size,
-                            );
-                            if fitted != cur {
-                                let _ = live.window.request_inner_size(fitted);
-                            }
+                        if live.window.is_maximized() || live.window.fullscreen().is_some() {
+                            live.settled_monitor = mon;
+                            live.settled_scale = live.window.scale_factor().max(0.25);
+                            live.pending_monitor = None;
+                        } else if pointer_drag_active() {
+                            // Wait until the drag finishes (or WM_DPICHANGED handles it natively)
+                            // so we never fight the OS drag loop or ping-pong across the bezel.
+                            live.pending_monitor = mon;
+                        } else {
+                            apply_monitor_transition(live, mon, self.options.min_size);
                         }
+                    } else {
+                        live.pending_monitor = None;
                     }
                 }
             }
@@ -1176,6 +1193,20 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             return;
         }
         let Some(live) = &mut self.live else { return el.set_control_flow(ControlFlow::Wait) };
+        let mut monitor_poll = false;
+        if live.pending_monitor.is_some() {
+            if pointer_drag_active() {
+                monitor_poll = true;
+            } else {
+                let mon = monitor_key(&live.window);
+                live.pending_monitor = None;
+                if mon != live.settled_monitor {
+                    apply_monitor_transition(live, mon, self.options.min_size);
+                    self.present = true;
+                    self.redraw = true;
+                }
+            }
+        }
         if self.wake_at.is_some_and(|at| at <= now) {
             self.wake_at = None;
             self.redraw = true;
@@ -1195,6 +1226,10 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         }
         // Nothing to draw, but measurements may still be on their way.
         let mut until = self.wake_at;
+        if monitor_poll {
+            let soon = now + Duration::from_millis(32);
+            until = Some(until.map_or(soon, |at| at.min(soon)));
+        }
         if let Some(renderer)=&mut live.renderer && renderer.stats_pending() {
             let stats = renderer.poll_stats();
             if self.ctx.apply_stats(stats) {
@@ -1221,26 +1256,125 @@ fn monitor_key(window: &Window) -> Option<(PhysicalPosition<i32>, PhysicalSize<u
     Some((m.position(), m.size()))
 }
 
-/// Computes the physical window size when moving across DPI scales or onto a smaller monitor.
-/// Preserves the window's logical size across DPI changes and clamps it inside the destination
-/// monitor's usable work area so dragging from e.g. a 4K DSR screen to a 2K screen never explodes.
+/// Whether a mouse button is currently held down (used to defer cross-monitor resizing until
+/// a title-bar drag completes when the OS does not emit `WM_DPICHANGED`).
+#[cfg(windows)]
+fn pointer_drag_active() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+    const VK_LBUTTON: i32 = 0x01;
+    const VK_RBUTTON: i32 = 0x02;
+    unsafe { GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0 }
+}
+
+#[cfg(not(windows))]
+fn pointer_drag_active() -> bool {
+    false
+}
+
+/// Applies proportional resizing and bounds clamping after a window settles on a different monitor.
+fn apply_monitor_transition(
+    live: &mut Live,
+    new_mon: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+    min_logical: (f32, f32),
+) {
+    let old_mon = live.settled_monitor;
+    let old_scale = live.settled_scale.max(0.25);
+    let new_scale = live.window.scale_factor().max(0.25);
+    live.settled_monitor = new_mon;
+    live.settled_scale = new_scale;
+    if live.window.is_maximized() || live.window.fullscreen().is_some() {
+        return;
+    }
+    let Some((mon_pos, mon_size)) = new_mon else { return };
+    let cur = live.window.inner_size();
+    if cur.width == 0 || cur.height == 0 {
+        return;
+    }
+    // If Windows Aero Snap or a manual resize already changed the size during the move,
+    // keep that size and only clamp it inside the destination monitor.
+    let already_resized = live.settled_size.width > 0
+        && live.settled_size.height > 0
+        && ((cur.width as i64 - live.settled_size.width as i64).abs() > 4
+            || (cur.height as i64 - live.settled_size.height as i64).abs() > 4);
+    let target = if already_resized {
+        fit_size_for_monitor(cur, new_scale, new_scale, None, Some(mon_size), min_logical)
+    } else {
+        fit_size_for_monitor(
+            cur,
+            old_scale,
+            new_scale,
+            old_mon.map(|(_, s)| s),
+            Some(mon_size),
+            min_logical,
+        )
+    };
+    if target != cur {
+        let _ = live.window.request_inner_size(target);
+        if let Ok(pos) = live.window.outer_position() {
+            let new_pos = position_after_resize(pos, cur, target, mon_pos, mon_size, new_scale);
+            if new_pos != pos {
+                live.window.set_outer_position(new_pos);
+            }
+        }
+    }
+    live.settled_size = target;
+}
+
+/// Keeps a resized window anchored around its previous horizontal center and inside `mon_pos..mon_size`.
+fn position_after_resize(
+    pos: PhysicalPosition<i32>,
+    old_size: PhysicalSize<u32>,
+    new_size: PhysicalSize<u32>,
+    mon_pos: PhysicalPosition<i32>,
+    mon_size: PhysicalSize<u32>,
+    scale: f64,
+) -> PhysicalPosition<i32> {
+    let reserve = (48.0 * scale.max(0.25)).round() as i32;
+    let cx = pos.x as i64 + old_size.width as i64 / 2;
+    let desired_x = (cx - new_size.width as i64 / 2) as i32;
+    let min_x = mon_pos.x;
+    let max_x = mon_pos.x + mon_size.width.saturating_sub(new_size.width) as i32;
+    let x = desired_x.clamp(min_x, max_x.max(min_x));
+
+    let min_y = mon_pos.y;
+    let max_y = mon_pos.y + (mon_size.height as i32 - reserve - new_size.height as i32).max(0);
+    let y = pos.y.clamp(min_y, max_y.max(min_y));
+    PhysicalPosition::new(x, y)
+}
+
+/// Computes the physical window size when moving across DPI scales or monitors of different
+/// resolutions. Scales proportionally by the monitors' short-side resolution so dragging between
+/// 4K DSR, 2K, and 1080p monitors preserves screen proportion and never explodes or fills the screen.
 fn fit_size_for_monitor(
     size: PhysicalSize<u32>,
     old_scale: f64,
     new_scale: f64,
-    monitor_size: Option<PhysicalSize<u32>>,
+    old_monitor_size: Option<PhysicalSize<u32>>,
+    new_monitor_size: Option<PhysicalSize<u32>>,
     min_logical: (f32, f32),
 ) -> PhysicalSize<u32> {
     let old_scale = old_scale.max(0.25);
     let new_scale = new_scale.max(0.25);
-    let ratio = new_scale / old_scale;
+    let ratio = match (old_monitor_size, new_monitor_size) {
+        (Some(old_m), Some(new_m))
+            if old_m.width > 0 && old_m.height > 0 && new_m.width > 0 && new_m.height > 0 =>
+        {
+            let old_short = old_m.width.min(old_m.height) as f64;
+            let new_short = new_m.width.min(new_m.height) as f64;
+            new_short / old_short
+        }
+        _ => new_scale / old_scale,
+    };
     let mut w = (size.width as f64 * ratio).round().max(1.0) as u32;
     let mut h = (size.height as f64 * ratio).round().max(1.0) as u32;
     let min_w = (min_logical.0 as f64 * new_scale).round().max(1.0) as u32;
     let min_h = (min_logical.1 as f64 * new_scale).round().max(1.0) as u32;
     w = w.max(min_w);
     h = h.max(min_h);
-    if let Some(area) = monitor_size
+    if let Some(area) = new_monitor_size
         && area.width > 0
         && area.height > 0
     {
@@ -1254,39 +1388,71 @@ fn fit_size_for_monitor(
 }
 
 #[test]
-fn monitor_transition_preserves_logical_size_and_clamps_to_destination() {
+fn monitor_transition_preserves_screen_proportion_and_clamps_to_destination() {
     let min = (760.0, 540.0);
-    // 4K DSR (200% scale, 2680x1688 physical = 1340x844 logical) -> 2K native (100% scale, 2560x1440)
-    let to_2k = fit_size_for_monitor(
+    let mon_4k = PhysicalSize::new(3840, 2160);
+    let mon_2k = PhysicalSize::new(2560, 1440);
+    let mon_1080 = PhysicalSize::new(1920, 1080);
+
+    // 2K (100% scale, 1867x1050 = 73% of 2K) -> 1080p (100% scale):
+    // Proportionally scales by 1080/1440 = 0.75 -> 1400x788 instead of staying huge at 1867x984.
+    let to_1080 = fit_size_for_monitor(
+        PhysicalSize::new(1867, 1050),
+        1.0,
+        1.0,
+        Some(mon_2k),
+        Some(mon_1080),
+        min,
+    );
+    assert_eq!(to_1080, PhysicalSize::new(1400, 788));
+
+    // Dragging back from 1080p -> 2K restores the original proportional size on 2K.
+    let back_to_2k = fit_size_for_monitor(
+        to_1080,
+        1.0,
+        1.0,
+        Some(mon_1080),
+        Some(mon_2k),
+        min,
+    );
+    assert_eq!(back_to_2k, PhysicalSize::new(1867, 1051));
+
+    // 4K DSR (200% or 100% scale, 2700x1600 = 70% of 4K) -> 2K native (100% or 125% scale):
+    // Always scales cleanly by 1440/2160 = 2/3 -> 1800x1067 instead of exploding.
+    for (old_dpi, new_dpi) in [(2.0, 1.0), (1.5, 1.0), (1.0, 1.0), (1.0, 1.25)] {
+        let to_2k = fit_size_for_monitor(
+            PhysicalSize::new(2700, 1600),
+            old_dpi,
+            new_dpi,
+            Some(mon_4k),
+            Some(mon_2k),
+            min,
+        );
+        assert_eq!(to_2k, PhysicalSize::new(1800, 1067), "dpi {old_dpi} -> {new_dpi}");
+    }
+
+    // Fallback when only DPI scale is known (no source monitor geometry): preserves logical size.
+    let dpi_only = fit_size_for_monitor(
         PhysicalSize::new(2680, 1688),
         2.0,
         1.0,
-        Some(PhysicalSize::new(2560, 1440)),
+        None,
+        Some(mon_2k),
         min,
     );
-    assert_eq!(to_2k, PhysicalSize::new(1340, 844));
+    assert_eq!(dpi_only, PhysicalSize::new(1340, 844));
 
-    // 4K DSR (100% scale, 2400x1600 physical) -> 2K native (125% scale, 2560x1440):
-    // Without clamping this would explode to 3000x2000; with clamping it fits inside 2560x1440.
-    let to_2k_scaled = fit_size_for_monitor(
-        PhysicalSize::new(2400, 1600),
+    // Position after shrinking from 1867x1050 -> 1400x788 on 1080p at x=2560 keeps window inside 1080p.
+    let pos = position_after_resize(
+        PhysicalPosition::new(2480, 30),
+        PhysicalSize::new(1867, 1050),
+        PhysicalSize::new(1400, 788),
+        PhysicalPosition::new(2560, 0),
+        mon_1080,
         1.0,
-        1.25,
-        Some(PhysicalSize::new(2560, 1440)),
-        min,
     );
-    assert!(to_2k_scaled.width <= 2560 && to_2k_scaled.height <= 1440, "{to_2k_scaled:?}");
-    assert_eq!(to_2k_scaled, PhysicalSize::new(2530, 1320));
-
-    // 4K DSR (100% scale, 2800x1650 physical) -> 2K native (100% scale, 2560x1440): same DPI, smaller screen.
-    let same_dpi_smaller = fit_size_for_monitor(
-        PhysicalSize::new(2800, 1650),
-        1.0,
-        1.0,
-        Some(PhysicalSize::new(2560, 1440)),
-        min,
-    );
-    assert_eq!(same_dpi_smaller, PhysicalSize::new(2536, 1344));
+    assert!(pos.x >= 2560 && pos.x + 1400 <= 2560 + 1920, "{pos:?}");
+    assert_eq!(pos.y, 30);
 }
 
 /// Center the window on its monitor, smaller if it would not fit.
