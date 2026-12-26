@@ -72,7 +72,8 @@ These controls work when playing on this computer and are supported in both layo
 | **Add songs to a playlist fast** | Drag any song (or multi-selection) from anywhere in the app onto a playlist or **Liked Songs** in the left sidebar. |
 | **Find the playing song** | Press **Ctrl+J** or open the queue and select **Find song** to scroll straight to it and highlight its row. |
 | **Filter a long playlist** | Press **Ctrl+F** to filter the view. Starting a match preserves the full playlist in its current sort order. |
-| **Queue without interrupting** | Middle-click a song to add it to the queue. Press **Q** to see queued count & duration, remove items, clear sections, or **Undo**. |
+| **Scroll with middle mouse button** | Press the middle mouse button and move (click to toggle, or hold and drag) to scroll smoothly through playlists, Home, or Settings. |
+| **Queue without interrupting** | Right-click a song and choose **Add to queue**. Press **Q** to see queued count & duration, remove items, clear sections, or **Undo**. |
 | **Play one request** | Right-click a song and choose **Play once**. When it finishes, your previous song resumes where you left off. |
 | **Snooze a song** | Right-click it and choose **Snooze song** for 1, 7, or 30 days. Automatic playback skips it until you choose **Stop snoozing**. |
 | **Undo a mistake** | Press **Ctrl+Z** within 30 seconds of removing a song from a playlist or Liked Songs. |

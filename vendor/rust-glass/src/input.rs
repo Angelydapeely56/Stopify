@@ -58,6 +58,8 @@ pub enum Event {
     SecondaryDown,
     /// The middle mouse button went down.
     MiddleDown,
+    /// The middle mouse button went up.
+    MiddleUp,
     /// The mouse back (X1) button was pressed.
     Back,
     /// The mouse forward (X2) button was pressed.
@@ -109,6 +111,12 @@ pub struct Input {
     pub secondary_clicked: bool,
     /// The middle mouse button went down this frame.
     pub middle_clicked: bool,
+    /// The middle mouse button is down.
+    pub middle_down: bool,
+    /// The middle mouse button went up this frame.
+    pub middle_released: bool,
+    /// Where the last middle mouse button press started.
+    pub middle_origin: Vec2,
     /// The mouse back button was pressed this frame.
     pub back: bool,
     /// The mouse forward button was pressed this frame.
@@ -135,6 +143,8 @@ pub struct Input {
     last_press: f64,
     /// A press and its release in the same frame: the release waits one frame.
     deferred_up: bool,
+    /// A middle press and its release in the same frame: the release waits one frame.
+    deferred_middle_up: bool,
 }
 
 impl Input {
@@ -150,6 +160,7 @@ impl Input {
         self.released = false;
         self.secondary_clicked = false;
         self.middle_clicked = false;
+        self.middle_released = false;
         self.back = false;
         self.forward = false;
         self.double_clicked = false;
@@ -161,6 +172,10 @@ impl Input {
             self.released = true;
             self.down = false;
         }
+        if std::mem::take(&mut self.deferred_middle_up) {
+            self.middle_released = true;
+            self.middle_down = false;
+        }
         for e in events {
             match e {
                 Event::PointerMoved(p) => {
@@ -170,7 +185,7 @@ impl Input {
                     self.pointer = Some(*p);
                 }
                 Event::PointerLeft => {
-                    if !self.down {
+                    if !self.down && !self.middle_down {
                         self.pointer = None;
                     }
                 }
@@ -192,7 +207,19 @@ impl Input {
                     }
                 }
                 Event::SecondaryDown => self.secondary_clicked = true,
-                Event::MiddleDown => self.middle_clicked = true,
+                Event::MiddleDown => {
+                    self.middle_clicked = true;
+                    self.middle_down = true;
+                    self.middle_origin = self.pointer.unwrap_or(vec2(-1.0, -1.0));
+                }
+                Event::MiddleUp => {
+                    if self.middle_clicked {
+                        self.deferred_middle_up = true;
+                    } else {
+                        self.middle_released = true;
+                        self.middle_down = false;
+                    }
+                }
                 Event::Back => self.back = true,
                 Event::Forward => self.forward = true,
                 Event::Scroll(d) => {
@@ -215,6 +242,10 @@ impl Input {
                         self.down = false;
                         self.released = true;
                     }
+                    if !*f && self.middle_down {
+                        self.middle_down = false;
+                        self.middle_released = true;
+                    }
                 }
             }
         }
@@ -226,7 +257,7 @@ impl Input {
 
     /// Another frame is needed to deliver everything.
     pub(crate) fn pending(&self) -> bool {
-        self.deferred_up
+        self.deferred_up || self.deferred_middle_up
     }
 
     /// Returns `true` if `key` was pressed this frame and no widget took it.
@@ -260,11 +291,25 @@ mod tests {
     #[test]
     fn middle_click_is_a_one_frame_event_without_a_primary_press() {
         let mut i = Input::new();
-        i.begin(&[Event::MiddleDown], 1.);
-        assert!(i.middle_clicked);
+        i.begin(&[Event::PointerMoved(vec2(10.0, 20.0)), Event::MiddleDown], 1.);
+        assert!(i.middle_clicked && i.middle_down && !i.middle_released);
+        assert_eq!(i.middle_origin, vec2(10.0, 20.0));
         assert!(!i.pressed && !i.down && !i.secondary_clicked);
         i.begin(&[], 2.);
-        assert!(!i.middle_clicked);
+        assert!(!i.middle_clicked && i.middle_down && !i.middle_released);
+        i.begin(&[Event::MiddleUp], 3.);
+        assert!(!i.middle_down && i.middle_released);
+        i.begin(&[], 4.);
+        assert!(!i.middle_down && !i.middle_released);
+    }
+
+    #[test]
+    fn middle_click_within_one_frame_is_not_lost() {
+        let mut i = Input::new();
+        i.begin(&[Event::PointerMoved(vec2(5.0, 6.0)), Event::MiddleDown, Event::MiddleUp], 0.0);
+        assert!(i.middle_clicked && i.middle_down && !i.middle_released && i.pending());
+        i.begin(&[], 0.016);
+        assert!(!i.middle_clicked && !i.middle_down && i.middle_released);
     }
 
     #[test]

@@ -231,29 +231,6 @@ impl Desk {
         }
     }
 
-    pub fn middle_queue(&mut self, ui: &mut Ui, b: Rect, t: &Track) {
-        if ui.enabled
-            && ui.ctx.input.middle_clicked
-            && !self.v.rendering_old
-            && self.over(ui, b)
-            && self.v.credits.is_none()
-            && self.v.artist_modal.is_none()
-            && !self.updater.visible()
-            && self.v.enlarged_art.is_none()
-            && t.narration.is_none()
-        {
-            ui.ctx.input.middle_clicked = false;
-            if !t.is_playable() {
-                ui.ctx.toast(Some(Icon::Info), tr("This song is not available."));
-            } else if self.track_blocked(t) {
-                ui.ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
-            } else {
-                self.queue_track_active(t, false);
-                ui.ctx.toast(Some(Icon::Queue), tr("Added to queue"));
-            }
-        }
-    }
-
     pub fn playlist_summary(&mut self, ui: &mut Ui, l: &PlaylistPage) {
         let undo = self.can_restore_song(&l.uri);
         if l.tracks.is_empty() && !undo {

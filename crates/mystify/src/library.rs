@@ -1173,7 +1173,6 @@ impl Desk {
                     }
                 });
             }
-            if r.hovered { self.middle_queue(ui, b, t); }
             let menu_open = matches!(&self.v.menu, Some(Menu::Song(song, _)) if song.uri == t.uri);
             let inside = r.hovered || self.over(ui, b) || menu_open;
             let hover = ui.ctx.animate_bool(id.with("inside"), inside, Tuning::SNAP);

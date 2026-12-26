@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::animation::{POINTS, Spring, Tuning};
 use crate::color::Color;
-use crate::context::{Id, Sense};
+use crate::context::{Autoscroll, Cursor, Id, Sense};
 use crate::geometry::{Rect, Vec2, vec2};
 use crate::material::Corner;
 use crate::paint::Feather;
@@ -182,7 +182,17 @@ impl ScrollArea {
         })
     }
 
-    /// `f` gets the visible part of the content, relative to its top left.
+    /// Converts pointer distance from the autoscroll anchor into speed (points/s).
+pub(crate) fn autoscroll_velocity(delta: f32) -> f32 {
+    const DEADZONE: f32 = 12.0;
+    let mag = (delta.abs() - DEADZONE).max(0.0);
+    if mag == 0.0 {
+        return 0.0;
+    }
+    delta.signum() * (mag * 3.6 + mag * mag * 0.045).min(4200.0)
+}
+
+/// `f` gets the visible part of the content, relative to its top left.
     fn show_inner<R>(self, ui: &mut Ui, f: impl FnOnce(&mut Ui, Rect) -> R) -> R {
         let id = ui.make_id(self.id);
         let h = self.height.unwrap_or_else(|| ui.available_height());
@@ -214,6 +224,51 @@ impl ScrollArea {
         });
         let wheel = ui.ctx.scroll_area_axes(id, view.intersect(ui.clip), ui.layer, self.x, self.y);
         let wheel = [wheel.x, wheel.y];
+        let view_clip = view.intersect(ui.clip);
+        // Middle mouse button toggles autoscroll or scrolls while held and dragged.
+        if ui.ctx.autoscroll.is_none()
+            && ui.ctx.input.middle_clicked
+            && let Some(p) = ui.ctx.input.pointer
+            && view_clip.contains(p)
+        {
+            let can_x = self.x && max[0] > 1.0 && ui.ctx.scroll_target[0] == Some(id);
+            let can_y = self.y && max[1] > 1.0 && ui.ctx.scroll_target[1] == Some(id);
+            if can_x || can_y {
+                ui.ctx.autoscroll = Some(Autoscroll {
+                    id,
+                    origin: p,
+                    dragged: false,
+                    seen: true,
+                    axis_x: self.x && max[0] > 1.0,
+                    axis_y: self.y && max[1] > 1.0,
+                });
+                ui.ctx.input.middle_clicked = false;
+                ui.ctx.cursor = Cursor::AllScroll;
+                ui.ctx.request_repaint();
+            }
+        }
+        if let Some(auto) = ui.ctx.autoscroll.as_mut().filter(|a| a.id == id) {
+            auto.seen = true;
+            auto.axis_x = self.x && max[0] > 1.0;
+            auto.axis_y = self.y && max[1] > 1.0;
+            let origin = auto.origin;
+            ui.ctx.cursor = Cursor::AllScroll;
+            if let Some(p) = ui.ctx.input.pointer {
+                for a in 0..2 {
+                    if !on[a] || max[a] <= 1.0 {
+                        continue;
+                    }
+                    let d = if a == 0 { p.x - origin.x } else { p.y - origin.y };
+                    let vel = Self::autoscroll_velocity(d);
+                    if vel != 0.0 {
+                        s.axes[a].target = (s.axes[a].target + vel * dt).clamp(0.0, max[a]);
+                        s.axes[a].offset.set(s.axes[a].target);
+                        s.last_move = ui.ctx.time;
+                    }
+                }
+            }
+            ui.ctx.request_repaint();
+        }
         let limit = if ui.ctx.theme.reduce_motion { 0.5 } else { 46.0 };
         let mut shown = [0.0; 2];
         for a in 0..2 {
@@ -523,5 +578,57 @@ mod tests {
         assert!(masks.len() > 1);
         assert_eq!(masks[0].parent, 0);
         assert!(masks[1..].iter().all(|m| m.parent == 1));
+    }
+
+    #[test]
+    fn autoscroll_velocity_has_deadzone_symmetry_and_cap() {
+        assert_eq!(ScrollArea::autoscroll_velocity(0.0), 0.0);
+        assert_eq!(ScrollArea::autoscroll_velocity(12.0), 0.0);
+        assert_eq!(ScrollArea::autoscroll_velocity(-12.0), 0.0);
+        let slow = ScrollArea::autoscroll_velocity(32.0);
+        let fast = ScrollArea::autoscroll_velocity(120.0);
+        assert!(slow > 0.0 && fast > slow);
+        assert_eq!(ScrollArea::autoscroll_velocity(-60.0), -ScrollArea::autoscroll_velocity(60.0));
+        assert_eq!(ScrollArea::autoscroll_velocity(5000.0), 4200.0);
+        assert_eq!(ScrollArea::autoscroll_velocity(-5000.0), -4200.0);
+    }
+
+    #[test]
+    fn middle_mouse_autoscroll_toggle_and_hold_drag() {
+        use crate::input::{Event, Key};
+        let mut ctx = Context::new();
+        let draw = |ctx: &mut Context, t: f64, events: &[Event]| -> f32 {
+            let mut off = 0.0;
+            ctx.begin_frame(vec2(400.0, 200.0), 1.0, t, events);
+            region(ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                ScrollArea::new().show(ui, |ui| {
+                    ui.space(2000.0);
+                });
+                off = scroll_offset(ui, "scroll").y;
+            });
+            ctx.end_frame();
+            off
+        };
+        // Prime hit rects and content height.
+        draw(&mut ctx, 0.00, &[Event::PointerMoved(vec2(200.0, 100.0))]);
+        draw(&mut ctx, 0.02, &[]);
+        // Toggle mode: press and release quickly, move pointer down, then Esc to stop.
+        draw(&mut ctx, 0.04, &[Event::MiddleDown, Event::MiddleUp]);
+        assert!(ctx.autoscrolling());
+        draw(&mut ctx, 0.06, &[]);
+        assert!(ctx.autoscrolling(), "short click keeps autoscroll active");
+        let after = draw(&mut ctx, 0.10, &[Event::PointerMoved(vec2(200.0, 180.0))]);
+        assert!(after > 0.0, "expected downward scroll, got {after}");
+        draw(&mut ctx, 0.12, &[Event::Key(Key::Escape)]);
+        assert!(!ctx.autoscrolling());
+
+        // Hold-drag mode: press MMB, drag past deadzone, release stops autoscroll.
+        draw(&mut ctx, 0.20, &[Event::PointerMoved(vec2(200.0, 100.0))]);
+        draw(&mut ctx, 0.22, &[Event::MiddleDown]);
+        assert!(ctx.autoscrolling());
+        let dragged = draw(&mut ctx, 0.26, &[Event::PointerMoved(vec2(200.0, 190.0))]);
+        assert!(dragged > after, "expected hold-drag scroll to continue");
+        draw(&mut ctx, 0.28, &[Event::MiddleUp]);
+        assert!(!ctx.autoscrolling(), "releasing after drag exits autoscroll");
     }
 }

@@ -1269,7 +1269,7 @@ impl Desk {
             self.queue_tools(ui);
             if self.audio.upcoming.is_empty() {
                 ui.space(12.);
-                settings::setting_hint(ui, tr("Middle-click a song to add it to your queue."));
+                settings::setting_hint(ui, tr("Right-click a song to add it to your queue."));
             } else {
                 self.queue_groups(ui)
             }

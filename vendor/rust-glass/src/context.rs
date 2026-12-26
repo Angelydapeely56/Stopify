@@ -91,6 +91,8 @@ pub enum Cursor {
     Text,
     /// For things that can be dragged.
     Grab,
+    /// Four-way scrolling (middle mouse button autoscroll).
+    AllScroll,
     /// A horizontal resize arrow.
     ResizeHorizontal,
     /// A vertical resize arrow.
@@ -312,7 +314,8 @@ pub struct Context {
     hits: Vec<Hit>,
     prev_hits: Vec<Hit>,
     pub(crate) hovered: Option<Id>,
-    scroll_target: [Option<Id>; 2],
+    pub(crate) scroll_target: [Option<Id>; 2],
+    pub(crate) autoscroll: Option<Autoscroll>,
     pub(crate) active: Option<Id>,
     pub(crate) focus: Option<Id>,
     focus_by_key: bool,
@@ -351,6 +354,17 @@ struct Morph {
     target: Rect,
     moving: bool,
     seen: u64,
+}
+
+/// Active middle-mouse-button autoscroll session owned by one [`ScrollArea`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Autoscroll {
+    pub id: Id,
+    pub origin: Vec2,
+    pub dragged: bool,
+    pub seen: bool,
+    pub axis_x: bool,
+    pub axis_y: bool,
 }
 
 /// Something picked up with [`Ui::drag_source`](crate::Ui::drag_source).
@@ -406,6 +420,7 @@ impl Context {
             prev_hits: Vec::new(),
             hovered: None,
             scroll_target: [None; 2],
+            autoscroll: None,
             active: None,
             focus: None,
             focus_by_key: false,
@@ -474,6 +489,42 @@ impl Context {
         self.hits.clear();
         self.hovered = None;
         self.scroll_target = [None; 2];
+        if let Some(mut auto) = self.autoscroll {
+            let dismiss_click =
+                self.input.pressed || self.input.secondary_clicked || self.input.middle_clicked;
+            if dismiss_click {
+                self.input.pressed = false;
+                self.input.down = false;
+                self.input.secondary_clicked = false;
+                self.input.middle_clicked = false;
+                self.active = None;
+                self.autoscroll = None;
+                self.repaint = true;
+            } else if !self.input.focused
+                || self.input.take_key(Key::Escape)
+                || self.input.scroll != Vec2::ZERO
+            {
+                self.autoscroll = None;
+                self.repaint = true;
+            } else {
+                if self.input.middle_down {
+                    if let Some(p) = self.input.pointer
+                        && (p - auto.origin).length() >= 10.0
+                    {
+                        auto.dragged = true;
+                    }
+                } else if self.input.middle_released && auto.dragged {
+                    self.autoscroll = None;
+                    self.repaint = true;
+                }
+                if self.autoscroll.is_some() {
+                    auto.seen = false;
+                    self.autoscroll = Some(auto);
+                    self.cursor = Cursor::AllScroll;
+                    self.repaint = true;
+                }
+            }
+        }
         if let Some(p) = self.input.pointer {
             let key = |h: &Hit, i: usize| {
                 let l = &self.layers[h.layer];
@@ -508,7 +559,9 @@ impl Context {
                     self.scroll_target[axis] = Some(s.id);
                 }
             }
-            if let Some((_, h)) = best {
+            if self.autoscroll.is_none()
+                && let Some((_, h)) = best
+            {
                 self.hovered = Some(h.id);
                 if self.input.pressed {
                     if h.sense != Sense::Hover {
@@ -559,6 +612,15 @@ impl Context {
             _ => None,
         };
         crate::widgets::toast::show_toasts(self);
+        if let Some(auto) = self.autoscroll {
+            if !auto.seen {
+                self.autoscroll = None;
+                self.repaint = true;
+            } else {
+                self.draw_autoscroll_indicator(auto);
+                self.repaint = true;
+            }
+        }
         if self.input.released || !self.input.down {
             self.active = None;
             if self.drag.take().is_some() {
@@ -992,6 +1054,40 @@ impl Context {
         self.input.down = false;
         self.active = None;
         true
+    }
+    /// Returns `true` while middle-mouse-button autoscroll is active.
+    pub fn autoscrolling(&self) -> bool {
+        self.autoscroll.is_some()
+    }
+    /// Draws the subtle circular anchor indicator at the autoscroll origin.
+    fn draw_autoscroll_indicator(&mut self, auto: Autoscroll) {
+        let layer = self.layer(Id::new("autoscroll-indicator"), Order::Toast);
+        let dark = self.theme.dark;
+        let bg = if dark { Color::gray(0.12).alpha(0.88) } else { Color::white(0.92) };
+        let fg = if dark { Color::white(0.9) } else { Color::black(0.82) };
+        let border = if dark { Color::white(0.28) } else { Color::black(0.22) };
+        let c = auto.origin;
+        let r = 14.0;
+        let mut p = self.painter(layer, Rect::EVERYTHING);
+        p.fill(Rect::from_center_size(c, Vec2::splat(r * 2.0)), crate::material::Corner::Capsule, bg);
+        p.stroke(Rect::from_center_size(c, Vec2::splat(r * 2.0)), crate::material::Corner::Capsule, 1.2, border);
+        p.fill(Rect::from_center_size(c, Vec2::splat(4.0)), crate::material::Corner::Capsule, fg);
+        if auto.axis_y {
+            for sign in [-1.0f32, 1.0] {
+                let tip = vec2(c.x, c.y + sign * 9.5);
+                let base_y = c.y + sign * 5.8;
+                p.line(vec2(c.x - 3.2, base_y), tip, 1.5, fg);
+                p.line(vec2(c.x + 3.2, base_y), tip, 1.5, fg);
+            }
+        }
+        if auto.axis_x {
+            for sign in [-1.0f32, 1.0] {
+                let tip = vec2(c.x + sign * 9.5, c.y);
+                let base_x = c.x + sign * 5.8;
+                p.line(vec2(base_x, c.y - 3.2), tip, 1.5, fg);
+                p.line(vec2(base_x, c.y + 3.2), tip, 1.5, fg);
+            }
+        }
     }
     /// Returns `true` while any widget is being pressed or dragged.
     pub fn any_active(&self) -> bool {

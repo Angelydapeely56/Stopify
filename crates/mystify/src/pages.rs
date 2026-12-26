@@ -896,7 +896,6 @@ impl Desk {
             let h = ui.ctx.animate_bool(r.id.with("inside"), r.hovered || self.over(ui, b), Tuning::SNAP);
             ui.painter().fill(b, 14., Color::white(0.075 * h).lerp(accent_color().fade(0.13), on as u8 as f32));
             self.highlight_song(ui, t, i, b);
-            if r.hovered { self.middle_queue(ui, b, t); }
             self.cover(ui, sub(b, 8., 7., 52., 52.), &e.art, false, Icon::Mic);
             let w = b.width() - 76. - 64.;
             text(ui, sub(b, 76., 12., w, 22.), &e.name, 15., Weight::Semibold, if on { accent_color() } else { WHITE });
@@ -1658,7 +1657,6 @@ impl Desk {
             self.maybe_start_song_drag(ui.ctx, r.id, || vec![t.clone()]);
         }
         if r.hovered {
-            if let Some(t) = &c.track { self.middle_queue(ui, b, t); }
             self.foresee(ui.ctx, Route::link(&c.uri))
         }
         let inside = r.held || r.hovered || self.over(ui, b);
