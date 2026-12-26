@@ -243,7 +243,9 @@ impl Desk {
             && t.narration.is_none()
         {
             ui.ctx.input.middle_clicked = false;
-            if self.track_blocked(t) {
+            if !t.is_playable() {
+                ui.ctx.toast(Some(Icon::Info), tr("This song is not available."));
+            } else if self.track_blocked(t) {
                 ui.ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
             } else {
                 self.queue_track_active(t, false);

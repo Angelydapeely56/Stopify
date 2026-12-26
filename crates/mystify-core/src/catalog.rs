@@ -627,6 +627,22 @@ fn is_video_track(v: &Value) -> bool {
     )
 }
 
+/// Parses Spotify GraphQL `playability` (`{ playable, reason }`) from a track or wrapper object.
+fn parse_playability(v: &Value) -> Option<bool> {
+    let p = v.get("playability")?;
+    if let Some(playable) = p.get("playable").and_then(Value::as_bool) {
+        if !playable {
+            return Some(false);
+        }
+    }
+    if let Some(reason) = p.get("reason").and_then(Value::as_str) {
+        if !reason.is_empty() && !reason.eq_ignore_ascii_case("PLAYABLE") {
+            return Some(false);
+        }
+    }
+    p.get("playable").and_then(Value::as_bool).or(Some(true))
+}
+
 pub fn parse_track(v: &Value, fallback_uri: &str) -> Track {
     let t = v;
     let title = t
@@ -673,10 +689,7 @@ pub fn parse_track(v: &Value, fallback_uri: &str) -> Track {
         .or_else(|| t.pointer("/trackDuration/totalMilliseconds"))
         .and_then(|n| n.as_u64())
         .unwrap_or(0);
-    let playable = t
-        .pointer("/playability/playable")
-        .and_then(|p| p.as_bool())
-        .unwrap_or(true);
+    let playable = parse_playability(t).unwrap_or(true);
     let explicit = t
         .pointer("/contentRating/label")
         .and_then(|l| l.as_str())
@@ -2229,6 +2242,11 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
             .or_else(|| it.pointer("/itemV2/data/uri").and_then(|u| u.as_str()))
             .unwrap_or("");
         let mut track = parse_track(data, fallback);
+        if parse_playability(it) == Some(false)
+            || it.get("itemV2").and_then(parse_playability) == Some(false)
+        {
+            track.playable = false;
+        }
         track.added_at = parse_added_at(it);
         page.uids.push(
             it.get("uid")
@@ -2347,6 +2365,11 @@ fn parse_graphql_library_tracks_page(page: &Value, tracks: &mut Vec<Track>) -> u
             .and_then(|u| u.as_str())
             .unwrap_or("");
         let mut track = parse_track(data, fallback);
+        if parse_playability(it) == Some(false)
+            || it.get("track").and_then(parse_playability) == Some(false)
+        {
+            track.playable = false;
+        }
         track.added_at = parse_added_at(it);
         tracks.push(track);
     }
@@ -3722,6 +3745,53 @@ mod tests {
         assert_eq!(page.tracks[1].duration_ms, 2000);
         assert!(page.tracks[1].added_at.is_empty());
         assert!(!page.tracks[1].playable);
+    }
+
+    #[test]
+    fn parses_library_tracks_playability_flags_and_reasons() {
+        let v = json!({
+            "items": [
+                {
+                    "addedAt": {"isoString": "2026-01-01T00:00:00Z"},
+                    "track": {
+                        "_uri": "spotify:track:ok",
+                        "data": {
+                            "__typename": "Track",
+                            "uri": "spotify:track:ok",
+                            "name": "Available",
+                            "playability": {"playable": true, "reason": "PLAYABLE"}
+                        }
+                    }
+                },
+                {
+                    "track": {
+                        "_uri": "spotify:track:gone",
+                        "data": {
+                            "__typename": "Track",
+                            "uri": "spotify:track:gone",
+                            "name": "Removed",
+                            "playability": {"playable": false, "reason": "UNPLAYABLE"}
+                        }
+                    }
+                },
+                {
+                    "track": {
+                        "_uri": "spotify:track:reason_only",
+                        "data": {
+                            "__typename": "Track",
+                            "uri": "spotify:track:reason_only",
+                            "name": "Region locked",
+                            "playability": {"reason": "MARKET_RESTRICTED"}
+                        }
+                    }
+                }
+            ]
+        });
+        let mut tracks = Vec::new();
+        assert_eq!(parse_graphql_library_tracks_page(&v, &mut tracks), 3);
+        assert!(tracks[0].playable);
+        assert!(!tracks[1].playable);
+        assert!(!tracks[2].playable);
     }
 
     #[test]

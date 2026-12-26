@@ -7,6 +7,22 @@ use std::rc::Rc;
 /// Library filters. At most four choices; none selected means everything.
 pub const KINDS: [&str; 6] = ["Playlists", "Albums", "Artists", "Podcasts", "Audiobooks", "Folders"];
 
+/// Payload carried when dragging one or more songs onto a sidebar playlist.
+#[derive(Clone)]
+pub struct DraggedSongs {
+    pub tracks: Vec<Track>,
+}
+
+/// Only real Spotify tracks can be dropped into playlists or Liked Songs.
+pub fn can_drag_track(t: &Track) -> bool {
+    t.uri.starts_with("spotify:track:")
+}
+
+/// Whether a sidebar library item accepts dropped songs.
+fn can_accept_song_drop(i: &LibraryItem) -> bool {
+    matches!(i.kind, LibraryKind::LikedSongs | LibraryKind::Playlist)
+}
+
 /// Map an original row into the full playback order, keeping repeated URIs distinct.
 fn playback_index(order: Option<&[usize]>, source: usize) -> Option<usize> {
     match order {
@@ -589,7 +605,26 @@ impl Desk {
         let t = ui.ctx.animate_bool(id.with("on"), open, Tuning::SNAP);
         let plays = self.audio.is_context_active(route.as_ref().map_or(&i.uri, |r| r.uri()));
         let flat = css::spotify();
-        ui.painter().fill(c, if flat { 6. } else { 12. }, Color::white(0.14 * t + 0.07 * h * (1. - t)));
+        let radius = if flat { 6. } else { 12. };
+        let dragging_songs = ui.ctx.dragged::<DraggedSongs>().is_some() && can_accept_song_drop(i);
+        let drop_rect = c.intersect(ui.clip);
+        let drop_over = dragging_songs
+            && drop_rect.width() > 0.
+            && drop_rect.height() > 0.
+            && ui.ctx.drag_over::<DraggedSongs>(drop_rect);
+        if drop_over {
+            ui.painter().fill(c, radius, accent_color().fade(0.26));
+            ui.painter().stroke(c, radius, 1.5, accent_color().fade(0.85));
+        } else if dragging_songs {
+            ui.painter().fill(c, radius, accent_color().fade(0.08).lerp(Color::white(0.14), t));
+        } else {
+            ui.painter().fill(c, radius, Color::white(0.14 * t + 0.07 * h * (1. - t)));
+        }
+        if dragging_songs {
+            if let Some(dragged) = ui.ctx.take_drop::<DraggedSongs>(drop_rect) {
+                self.drop_songs_on_library_item(ui.ctx, i, dragged.tracks);
+            }
+        }
         let color = if plays { accent_color() } else { WHITE };
         let line = item_line(i);
         match shape {
@@ -641,7 +676,7 @@ impl Desk {
         if r.hovered {
             ui.ctx.cursor = rust_glass::context::Cursor::Pointer
         }
-        if r.clicked() {
+        if r.clicked() && ui.ctx.dragged::<DraggedSongs>().is_none() {
             self.v.shelf_row = n;
             match route {
                 Some(route) => {
@@ -785,7 +820,7 @@ impl Desk {
         self.current(&t.uri) && self.audio.context_uri == u
     }
     pub fn play_index(&mut self, name: &str, u: &str, ts: &[Track], idx: usize, now: f64) {
-        if ts.get(idx).is_none_or(|t| self.track_blocked(t)) {
+        if ts.get(idx).is_none_or(|t| !t.is_playable() || self.track_blocked(t)) {
             return;
         }
         if self.is_here(u, &ts[idx], idx) {
@@ -820,6 +855,130 @@ impl Desk {
         self.v.selected_tracks.clear();
         self.v.selection_uri.clear();
         self.v.selection_anchor = None;
+    }
+
+    /// Starts carrying one or more tracks once a pointer press drags past the slop threshold.
+    pub fn maybe_start_song_drag(
+        &self,
+        ctx: &mut Context,
+        id: Id,
+        tracks: impl FnOnce() -> Vec<Track>,
+    ) {
+        if ctx.input.down
+            && ctx.is_active(id)
+            && ctx.dragged_id().is_none()
+            && ctx.input.pointer.is_some_and(|p| (p - ctx.input.press_origin).length() > 6.)
+        {
+            let tracks: Vec<Track> = tracks().into_iter().filter(can_drag_track).collect();
+            if !tracks.is_empty() {
+                ctx.start_drag(
+                    id,
+                    Box::new(DraggedSongs { tracks }),
+                    vec2(22., 22.),
+                    vec2(236., 44.),
+                );
+            }
+        }
+    }
+
+    /// Adds dragged song(s) to the sidebar playlist or Liked Songs entry they were dropped onto.
+    pub fn drop_songs_on_library_item(
+        &mut self,
+        ctx: &mut Context,
+        item: &LibraryItem,
+        tracks: Vec<Track>,
+    ) {
+        let mut tracks: Vec<Track> = tracks.into_iter().filter(can_drag_track).collect();
+        if tracks.is_empty() {
+            return;
+        }
+        if item.kind == LibraryKind::LikedSongs {
+            tracks.retain(|t| !self.saved(&t.uri));
+            if tracks.is_empty() {
+                ctx.toast(Some(Icon::Info), tr("Already in Liked Songs"));
+            } else if tracks.len() == 1 {
+                self.like(ctx, &tracks[0]);
+            } else {
+                self.change(ctx, changes::Change::LikeMany(tracks));
+                self.clear_track_selection();
+            }
+            return;
+        }
+        if item.kind != LibraryKind::Playlist {
+            return;
+        }
+        let route = Route::item(&item.uri);
+        let existing: HashSet<String> = self
+            .pages
+            .get(&route)
+            .and_then(|p| match p.as_ref() {
+                Page::List(l) => Some(l.tracks.iter().map(|t| t.uri.clone()).collect()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if tracks.len() == 1 {
+            let track = tracks.into_iter().next().unwrap();
+            if existing.contains(&track.uri) {
+                self.popup(
+                    ctx,
+                    Menu::PlaylistAdd(item.clone(), Box::new(track), menus::AddCheck::Duplicate),
+                );
+            } else {
+                self.change(
+                    ctx,
+                    changes::Change::Add(item.uri.clone(), track, item.name.clone()),
+                );
+            }
+            return;
+        }
+        if !existing.is_empty() {
+            tracks.retain(|t| !existing.contains(&t.uri));
+        }
+        if tracks.is_empty() {
+            ctx.toast(Some(Icon::Info), tr("Already in playlist"));
+        } else {
+            self.change(
+                ctx,
+                changes::Change::AddMany(item.uri.clone(), tracks, item.name.clone()),
+            );
+            self.clear_track_selection();
+        }
+    }
+
+    /// Floating preview chip drawn under the pointer while dragging songs to a playlist.
+    pub fn draw_song_drag_preview(&mut self, ctx: &mut Context) {
+        let (Some(dragged), Some(b)) = (ctx.dragged::<DraggedSongs>(), ctx.drag_rect()) else {
+            return;
+        };
+        let Some(first) = dragged.tracks.first() else {
+            return;
+        };
+        let count = dragged.tracks.len();
+        let layer = ctx.layer(Id::new("song-drag-preview"), Order::Tooltip);
+        let mut ui = Ui::new(ctx, layer, Id::new("song-drag-preview"), b);
+        ui.clip = Rect::EVERYTHING;
+        let bg = Color::rgba(0.11, 0.11, 0.14, 0.94);
+        ui.painter().fill(b, 12., bg);
+        ui.painter().stroke(b, 12., 1.2, accent_color().fade(0.75));
+        self.cover(&mut ui, sub(b, 7., 7., 30., 30.), &first.art, false, Icon::Music);
+        let title = if count > 1 {
+            tf("{count} songs", &[("count", &count.to_string())])
+        } else {
+            item_title(&first.uri, &first.title).to_owned()
+        };
+        let subtitle = if count > 1 {
+            item_title(&first.uri, &first.title).to_owned()
+        } else {
+            first.artist_names.clone()
+        };
+        let text_w = (b.width() - 72.).max(20.);
+        if subtitle.is_empty() {
+            text(&mut ui, sub(b, 44., 0., text_w, b.height()), &title, 13., Weight::Semibold, WHITE);
+        } else {
+            text(&mut ui, sub(b, 44., 5., text_w, 18.), &title, 13., Weight::Semibold, WHITE);
+            text(&mut ui, sub(b, 44., 22., text_w, 16.), &subtitle, 11.5, Weight::Regular, MUTED);
+        }
+        ui.painter().icon(vec2(b.right() - 18., b.center().y), 16., Icon::Plus, accent_color());
     }
 
     fn click_track_row_selection(&mut self, ui: &mut Ui, list: &Rows, display_index: usize, shift: bool) {
@@ -1004,21 +1163,36 @@ impl Desk {
                 item_title(&t.uri, &t.title)
             };
             let (r, _) = hit(ui, id, b, name);
+            let available = t.is_playable();
+            if can_drag_track(t) && !choosing {
+                self.maybe_start_song_drag(ui.ctx, r.id, || {
+                    if !self.v.selected_tracks.is_empty() && self.v.selected_tracks.contains(&t.uri) {
+                        self.selected_tracks_in(&list)
+                    } else {
+                        vec![t.clone()]
+                    }
+                });
+            }
             if r.hovered { self.middle_queue(ui, b, t); }
             let menu_open = matches!(&self.v.menu, Some(Menu::Song(song, _)) if song.uri == t.uri);
             let inside = r.hovered || self.over(ui, b) || menu_open;
             let hover = ui.ctx.animate_bool(id.with("inside"), inside, Tuning::SNAP);
-            let on = self.current(&t.uri);
+            let play_hover = if available { hover } else { 0. };
+            let on = available && self.current(&t.uri);
             let pickable = offline::can_download(t);
             let picked = choosing && pickable && self.v.selected_tracks.contains(&t.uri);
             if flat {
-                let base = Color::white(0.1 * hover);
+                let base = Color::white(0.1 * play_hover);
                 ui.painter().fill(b, 4., base.lerp(accent_color().fade(0.2), if picked { 1. } else { 0. }));
             } else {
-                let base = Color::white(0.075 * hover).lerp(accent_color().fade(0.13), if on { 1. } else { 0. });
+                let base = Color::white(0.075 * play_hover).lerp(accent_color().fade(0.13), if on { 1. } else { 0. });
                 ui.painter().fill(b, h * 0.24, base.lerp(accent_color().fade(0.16), if picked { 1. } else { 0. }));
             }
             self.highlight_song(ui, t, i, b);
+            let row_opacity = ui.opacity;
+            if !available {
+                ui.opacity *= 0.42;
+            }
             let index = mid(0., 42.);
             if choosing && pickable {
                 let c = index.center();
@@ -1028,17 +1202,17 @@ impl Desk {
                     let ring = Rect::from_center_size(c, Vec2::splat(18.));
                     ui.painter().stroke(ring, Corner::Capsule, 1.6, WHITE.fade(0.4 + 0.35 * hover));
                 }
-            } else if hover > 0.01 {
+            } else if play_hover > 0.01 {
                 let glyph = if self.audio.is_playing() && self.is_here(list.uri, t, i) { Icon::Pause } else { Icon::Play };
-                ui.painter().icon(index.center(), 15., glyph, WHITE.fade(hover));
+                ui.painter().icon(index.center(), 15., glyph, WHITE.fade(play_hover));
             }
-            if on && hover < 0.99 && !(choosing && pickable) {
+            if on && play_hover < 0.99 && !(choosing && pickable) {
                 let old = ui.opacity;
-                ui.opacity *= 1. - hover;
+                ui.opacity *= 1. - play_hover;
                 bars(ui, index.center(), 15., self.audio.is_playing());
                 ui.opacity = old;
-            } else if hover < 0.99 && !(choosing && pickable) {
-                center(ui, index, &(i + 1).to_string(), if flat { 14.5 } else { 13. }, Weight::Regular, muted_color().fade(1. - hover));
+            } else if play_hover < 0.99 && !(choosing && pickable) {
+                center(ui, index, &(i + 1).to_string(), if flat { 14.5 } else { 13. }, Weight::Regular, muted_color().fade(1. - play_hover));
             }
             if list.art {
                 let z = if flat { 40. } else { h - 10. };
@@ -1048,7 +1222,8 @@ impl Desk {
             let y = b.height() * 0.5;
             let title = sub(b, text_x, if artists { y - 20. } else { y - 11. }, cols.title_w, 22.);
             let (size, weight) = if flat { (14.5, Weight::Regular) } else { (14.5, Weight::Semibold) };
-            text(ui, title, name, size, weight, if on { accent_color() } else { WHITE });
+            let title_color = if !available { MUTED } else if on { accent_color() } else { WHITE };
+            text(ui, title, name, size, weight, title_color);
             let mut on_artist = false;
             if artists {
                 let artists_x = if t.explicit {
@@ -1083,7 +1258,6 @@ impl Desk {
             if let Some(n) = t.playcount.filter(|_| cols.show_plays) {
                 right(ui, mid(cols.plays_x, TrackColumnLayout::PLAYS_W), &format_count(n), 12.2, Weight::Regular, MUTED);
             }
-            self.heart(ui, id.with("like"), sub(b, cols.heart_x, y - 17., 34., 34.), t, hover);
             if cols.show_time {
                 let time = if t.duration_ms == 0 {
                     "–".into()
@@ -1094,13 +1268,19 @@ impl Desk {
                 };
                 right(ui, mid(cols.time_x, 50.), &time, 12.2, Weight::Regular, MUTED);
             }
+            ui.opacity = row_opacity;
+            // Keep Unlike and options visible on hover so users can clean up unavailable tracks.
+            self.heart(ui, id.with("like"), sub(b, cols.heart_x, y - 17., 34., 34.), t, hover);
             let old = ui.opacity;
             ui.opacity *= hover;
             let dots = icon(ui, id.with("dots"), sub(b, w - 38., y - 17., 34., 34.), Icon::Ellipsis, tr("Song options"), false);
             ui.opacity = old;
+            if !available && r.hovered {
+                tooltip(ui.ctx, id.with("unavailable"), title, tr("Song unavailable"));
+            }
             if dots || r.secondary_clicked && !on_artist {
                 self.popup(ui.ctx, Menu::track(t.clone(), source))
-            } else if r.clicked() {
+            } else if r.clicked() && ui.ctx.dragged::<DraggedSongs>().is_none() {
                 let mods = ui.ctx.input.modifiers;
                 if choosing {
                     if pickable {
@@ -1109,6 +1289,8 @@ impl Desk {
                 } else if (mods.command || mods.ctrl || mods.shift) && pickable {
                     self.click_track_row_selection(ui, &list, i, mods.shift);
                     ui.ctx.request_repaint();
+                } else if !available {
+                    ui.ctx.toast(Some(Icon::Info), tr("This song is not available."));
                 } else if self.track_blocked(t) {
                     ui.ctx.toast(Some(Icon::Warning), tr("This artist is blocked."))
                 } else {

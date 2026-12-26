@@ -4,6 +4,7 @@ use actions::{PlaylistPosition as Position, RootlistPosition as Root};
 #[derive(Clone)]
 pub enum Change {
     Like(Track, bool),
+    LikeMany(Vec<Track>),
     Save(LibraryItem, bool),
     Follow(String, bool),
     Pin(String, bool),
@@ -14,6 +15,7 @@ pub enum Change {
     Public(String, bool),
     Delete(String),
     Add(String, Track, String),
+    AddMany(String, Vec<Track>, String),
     Restore(String, Track, Position),
     Remove(String, String),
     Move(String, String, Position),
@@ -26,7 +28,7 @@ pub struct Undo {
     delete: Option<String>,
     message: &'static str,
     membership: Option<(String, bool)>,
-    liked: Option<(String, bool)>,
+    liked: Vec<(String, bool)>,
     notice: Option<extensions::ChangeNotice>,
     restore: Option<Change>,
     recent: Option<(String, String)>,
@@ -59,7 +61,7 @@ fn insert_at(uids: &[String], pos: &Position, fallback: usize) -> usize {
 impl Change {
     fn message(&self) -> &'static str {
         match self {
-            Like(_, true) => tr("Added to Liked Songs"),
+            Like(_, true) | LikeMany(_) => tr("Added to Liked Songs"),
             Like(_, false) => tr("Removed from Liked Songs"),
             Save(i, true) if i.kind == LibraryKind::Artist => tr("Following"),
             Save(i, false) if i.kind == LibraryKind::Artist => tr("Unfollowed"),
@@ -75,7 +77,7 @@ impl Change {
             Public(_, true) => tr("Made public"),
             Public(_, false) => tr("Made private"),
             Delete(_) => tr("Removed from library"),
-            Add(..) => tr("Added to playlist"),
+            Add(..) | AddMany(..) => tr("Added to playlist"),
             Restore(..) => tr("Song restored"),
             Remove(..) => tr("Removed from playlist"),
             Move(..) => tr("Track moved"),
@@ -88,6 +90,10 @@ impl Change {
         match self {
             Like(t, true) => actions::like_tracks(a, &[t.uri]).await?,
             Like(t, false) => actions::unlike_tracks(a, &[t.uri]).await?,
+            LikeMany(ts) => {
+                let uris: Vec<String> = ts.into_iter().map(|t| t.uri).collect();
+                actions::like_tracks(a, &uris).await?;
+            }
             Save(i, on) => match (i.kind, on) {
                 (LibraryKind::Playlist, true) => {
                     actions::add_to_rootlist(a, user, &[i.uri], Root::Top).await?
@@ -134,6 +140,10 @@ impl Change {
             Delete(u) if u.contains(":folder:") => actions::delete_folder(a, user, &u).await?,
             Delete(u) => actions::delete_playlist(a, user, &u).await?,
             Add(u, t, _) => actions::add_to_playlist(a, &u, &[t.uri], Position::Bottom, None).await?,
+            AddMany(u, ts, _) => {
+                let uris: Vec<String> = ts.into_iter().map(|t| t.uri).collect();
+                actions::add_to_playlist(a, &u, &uris, Position::Bottom, None).await?;
+            }
             Restore(u, t, pos) => actions::add_to_playlist(a, &u, &[t.uri], pos, None).await?,
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
             Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
@@ -144,8 +154,8 @@ impl Change {
     fn keys(&self) -> Vec<Route> {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
-            Like(..) => vec![Route::item(LIKED), Route::library()],
-            Add(u, ..) | Restore(u, ..) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
+            Like(..) | LikeMany(_) => vec![Route::item(LIKED), Route::library()],
+            Add(u, ..) | AddMany(u, ..) | Restore(u, ..) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
                 if !u.contains(":folder:") =>
             {
                 vec![Route::item(u), Route::library()]
@@ -210,6 +220,12 @@ impl Change {
                         l.tracks.insert(0, t.clone());
                         l.uids.insert(0, String::new())
                     }
+                    LikeMany(ts) => {
+                        for t in ts.iter().rev() {
+                            l.tracks.insert(0, t.clone());
+                            l.uids.insert(0, String::new())
+                        }
+                    }
                     Like(t, false) => {
                         if let Some(i) = l.tracks.iter().position(|x| x.uri == t.uri) {
                             l.tracks.remove(i);
@@ -225,6 +241,12 @@ impl Change {
                     Add(_, t, _) => {
                         l.tracks.push(t.clone());
                         l.uids.push(String::new())
+                    }
+                    AddMany(_, ts, _) => {
+                        for t in ts {
+                            l.tracks.push(t.clone());
+                            l.uids.push(String::new())
+                        }
                     }
                     Restore(_, t, pos) => {
                         l.uids.resize(l.tracks.len(), String::new());
@@ -291,7 +313,7 @@ impl Desk {
             _ => None,
         };
         let recent = match &c {
-            Add(u, _, name) => Some((u.clone(), name.clone())),
+            Add(u, _, name) | AddMany(u, _, name) => Some((u.clone(), name.clone())),
             Create(name, false) if self.v.create_add_track.is_some() => Some((String::new(), name.clone())),
             _ => None,
         };
@@ -303,7 +325,7 @@ impl Desk {
             _ => false,
         };
         let mut keys = c.keys();
-        if !matches!(c, Like(..) | Follow(..) | Add(..) | Restore(..) | Remove(..) | Move(..)) {
+        if !matches!(c, Like(..) | LikeMany(_) | Follow(..) | Add(..) | AddMany(..) | Restore(..) | Remove(..) | Move(..)) {
             keys.extend(
                 self.pages
                     .keys()
@@ -319,16 +341,20 @@ impl Desk {
                 c.preview(Arc::make_mut(p), r == &Route::library())
             }
         }
-        let liked = if let Like(t, _) = &c {
-            Some((t.uri.clone(), self.likes.contains(&t.uri)))
-        } else {
-            None
+        let liked = match &c {
+            Like(t, _) => vec![(t.uri.clone(), self.likes.contains(&t.uri))],
+            LikeMany(ts) => ts.iter().map(|t| (t.uri.clone(), self.likes.contains(&t.uri))).collect(),
+            _ => Vec::new(),
         };
         if let Like(t, val) = &c {
             if *val {
                 self.likes.insert(t.uri.clone());
             } else {
                 self.likes.remove(&t.uri);
+            }
+        } else if let LikeMany(ts) = &c {
+            for t in ts {
+                self.likes.insert(t.uri.clone());
             }
         }
         self.v.revision += 1;
@@ -348,10 +374,19 @@ impl Desk {
                 add: *on,
                 uris: vec![t.uri.clone()],
             }),
+            LikeMany(ts) => Some(extensions::ChangeNotice::Library {
+                add: true,
+                uris: ts.iter().map(|t| t.uri.clone()).collect(),
+            }),
             Add(u, t, _) | Restore(u, t, _) => Some(extensions::ChangeNotice::Playlist {
                 uri: u.clone(),
                 operation: "add",
                 uris: vec![t.uri.clone()],
+            }),
+            AddMany(u, ts, _) => Some(extensions::ChangeNotice::Playlist {
+                uri: u.clone(),
+                operation: "add",
+                uris: ts.iter().map(|t| t.uri.clone()).collect(),
             }),
             Remove(u, _) => Some(extensions::ChangeNotice::Playlist {
                 uri: u.clone(),
@@ -401,7 +436,7 @@ impl Desk {
                 if let Some((u, value)) = undo.membership {
                     self.v.membership.insert(u, value);
                 }
-                if let Some((u, was)) = undo.liked {
+                for (u, was) in undo.liked {
                     if was {
                         self.likes.insert(u);
                     } else {

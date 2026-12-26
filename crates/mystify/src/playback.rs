@@ -786,9 +786,12 @@ impl Desk {
         let art = sub(a, 14., if small { 10. } else { 14. }, 48., 48.);
         self.now_cover(ui, art);
         let (r, h) = hit(ui, "expand", art, tr("Expand player"));
+        if let Some(t) = self.audio.now_playing.clone().filter(library::can_drag_track) {
+            self.maybe_start_song_drag(ui.ctx, r.id, || vec![t]);
+        }
         ui.painter().fill(art, 8., Color::black(0.5 * h));
         ui.painter().icon(art.center(), 20., Icon::ArrowsOut, WHITE.fade(h));
-        if r.clicked() && !self.v.expanded {
+        if r.clicked() && !self.v.expanded && ui.ctx.dragged::<library::DraggedSongs>().is_none() {
             self.expand_player()
         } else if r.secondary_clicked {
             self.song_menu(ui.ctx)

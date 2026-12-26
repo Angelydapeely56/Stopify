@@ -1654,15 +1654,19 @@ impl Desk {
     fn card(&mut self, ui: &mut Ui, key: impl Hash, b: Rect, c: &Card, menu: Menu, art: (Rect, bool), draw: impl FnOnce(&mut Self, &mut Ui, &Response, f32) -> bool) {
         self.v.right_targets.push((b, menu.clone()));
         let (r, _) = hit(ui, key, b, item_title(&c.uri, &c.title));
+        if let Some(t) = c.track.as_ref().filter(|t| library::can_drag_track(t)) {
+            self.maybe_start_song_drag(ui.ctx, r.id, || vec![t.clone()]);
+        }
         if r.hovered {
             if let Some(t) = &c.track { self.middle_queue(ui, b, t); }
             self.foresee(ui.ctx, Route::link(&c.uri))
         }
         let inside = r.held || r.hovered || self.over(ui, b);
         let h = ui.ctx.animate_bool(r.id.with("inside"), inside, Tuning::SNAP).clamp(0., 1.);
-        if draw(self, ui, &r, h) {
+        let dragging = ui.ctx.dragged::<library::DraggedSongs>().is_some();
+        if draw(self, ui, &r, h) && !dragging {
             self.choose(ui.ctx, c, true)
-        } else if r.clicked() {
+        } else if r.clicked() && !dragging {
             if !self.morph_card(c, art, fallback(c)) {
                 self.choose(ui.ctx, c, false)
             }
@@ -2209,6 +2213,8 @@ impl Desk {
                     return;
                 }
                 self.toggle()
+            } else if !t.is_playable() {
+                ctx.toast(Some(Icon::Info), tr("This song is not available."));
             } else if self.track_blocked(t) {
                 ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
             } else {

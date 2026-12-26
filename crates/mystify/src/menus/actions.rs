@@ -168,9 +168,13 @@ impl Desk {
         }
     }
 
-    /// The song, unless its artist is blocked, which the listener is told.
+    /// The song, unless it is unavailable or its artist is blocked, which the listener is told.
     fn playable<'a>(&self, ctx: &mut Context, song: Option<&'a Track>) -> Option<&'a Track> {
         let song = song?;
+        if !song.is_playable() {
+            ctx.toast(Some(Icon::Info), tr("This song is not available."));
+            return None;
+        }
         if self.track_blocked(song) {
             ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
             return None;
