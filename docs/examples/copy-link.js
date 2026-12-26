@@ -4,9 +4,9 @@
 // @category Sharing
 // @permission none
 // @version 1.0
-// @author Stopify
+// @author Mystify
 
-const { ContextMenu, Platform, Player, URI, showNotification } = Stopify;
+const { ContextMenu, Platform, Player, URI, showNotification } = Mystify;
 
 new ContextMenu.Item(
     "Copy as Markdown link",

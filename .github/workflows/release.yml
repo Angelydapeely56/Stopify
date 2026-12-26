@@ -9,8 +9,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/package-windows.ps1
-      - crates/stopify/src/setup.rs
-      - crates/stopify/src/setup/**
+      - crates/mystify/src/setup.rs
+      - crates/mystify/src/setup/**
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$(head -1 RELEASE_NOTES.md)" != "# Stopify $version" ]; then
+          if [ "$(head -1 RELEASE_NOTES.md)" != "# Mystify $version" ]; then
             echo "::error::RELEASE_NOTES.md is not about version $version"
             exit 1
           fi
@@ -57,9 +57,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test --locked -p stopify
+        run: cargo test --locked -p mystify
       - name: Build
-        run: cargo build --locked --release -p stopify
+        run: cargo build --locked --release -p mystify
       - name: Package
         shell: pwsh
         run: ./scripts/package-windows.ps1
@@ -95,4 +95,4 @@ jobs:
             changes=(--generate-notes)
           fi
           gh release create "v$VERSION" files/* --target "$GITHUB_SHA" \
-            --title "Stopify $VERSION" --notes-file notes.md "${changes[@]}"
+            --title "Mystify $VERSION" --notes-file notes.md "${changes[@]}"
