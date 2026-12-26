@@ -183,13 +183,15 @@ impl ScrollArea {
     }
 
     /// Converts pointer distance from the autoscroll anchor into speed (points/s).
+/// Starts gently near the deadzone and ramps up quickly when moved farther away.
 pub(crate) fn autoscroll_velocity(delta: f32) -> f32 {
-    const DEADZONE: f32 = 12.0;
+    const DEADZONE: f32 = 14.0;
     let mag = (delta.abs() - DEADZONE).max(0.0);
     if mag == 0.0 {
         return 0.0;
     }
-    delta.signum() * (mag * 3.6 + mag * mag * 0.045).min(4200.0)
+    let speed = mag * 1.4 + mag * mag * 0.04 + mag * mag * mag * 0.0008;
+    delta.signum() * speed.min(16000.0)
 }
 
 /// `f` gets the visible part of the content, relative to its top left.
@@ -583,14 +585,16 @@ mod tests {
     #[test]
     fn autoscroll_velocity_has_deadzone_symmetry_and_cap() {
         assert_eq!(ScrollArea::autoscroll_velocity(0.0), 0.0);
-        assert_eq!(ScrollArea::autoscroll_velocity(12.0), 0.0);
-        assert_eq!(ScrollArea::autoscroll_velocity(-12.0), 0.0);
-        let slow = ScrollArea::autoscroll_velocity(32.0);
-        let fast = ScrollArea::autoscroll_velocity(120.0);
-        assert!(slow > 0.0 && fast > slow);
+        assert_eq!(ScrollArea::autoscroll_velocity(14.0), 0.0);
+        assert_eq!(ScrollArea::autoscroll_velocity(-14.0), 0.0);
+        let gentle = ScrollArea::autoscroll_velocity(24.0);
+        let medium = ScrollArea::autoscroll_velocity(80.0);
+        let far = ScrollArea::autoscroll_velocity(240.0);
+        assert!(gentle > 0.0 && gentle < 30.0, "expected gentle start, got {gentle}");
+        assert!(medium > gentle * 5.0 && far > 8000.0, "expected steep ramp: medium={medium}, far={far}");
         assert_eq!(ScrollArea::autoscroll_velocity(-60.0), -ScrollArea::autoscroll_velocity(60.0));
-        assert_eq!(ScrollArea::autoscroll_velocity(5000.0), 4200.0);
-        assert_eq!(ScrollArea::autoscroll_velocity(-5000.0), -4200.0);
+        assert_eq!(ScrollArea::autoscroll_velocity(5000.0), 16000.0);
+        assert_eq!(ScrollArea::autoscroll_velocity(-5000.0), -16000.0);
     }
 
     #[test]
@@ -619,6 +623,10 @@ mod tests {
         assert!(ctx.autoscrolling(), "short click keeps autoscroll active");
         let after = draw(&mut ctx, 0.10, &[Event::PointerMoved(vec2(200.0, 180.0))]);
         assert!(after > 0.0, "expected downward scroll, got {after}");
+        // Leaving the client area (e.g., over the titlebar or taskbar) keeps autoscroll active.
+        let left_scroll = draw(&mut ctx, 0.11, &[Event::PointerLeft]);
+        assert!(ctx.autoscrolling(), "PointerLeft must not stop autoscroll");
+        assert!(left_scroll > after, "scrolling continues while pointer is outside");
         draw(&mut ctx, 0.12, &[Event::Key(Key::Escape)]);
         assert!(!ctx.autoscrolling());
 

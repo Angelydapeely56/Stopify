@@ -470,7 +470,11 @@ impl Context {
         self.hidden = 0;
         self.ime_area = None;
         self.reveal_rect = None;
+        let prev_pointer = self.input.pointer;
         self.input.begin(events, time);
+        if self.autoscroll.is_some() && self.input.pointer.is_none() {
+            self.input.pointer = prev_pointer;
+        }
         self.access.nodes.clear();
         self.access.requests.clear();
         for e in events {
@@ -1066,7 +1070,16 @@ impl Context {
         let bg = if dark { Color::gray(0.12).alpha(0.88) } else { Color::white(0.92) };
         let fg = if dark { Color::white(0.9) } else { Color::black(0.82) };
         let border = if dark { Color::white(0.28) } else { Color::black(0.22) };
-        let c = auto.origin;
+        let raw_c = self.input.pointer.unwrap_or(auto.origin);
+        let c = if self.screen.width() > 32.0 && self.screen.height() > 32.0 {
+            let bounds = self.screen.shrink(16.0);
+            vec2(
+                raw_c.x.clamp(bounds.min.x, bounds.max.x),
+                raw_c.y.clamp(bounds.min.y, bounds.max.y),
+            )
+        } else {
+            raw_c
+        };
         let r = 14.0;
         let mut p = self.painter(layer, Rect::EVERYTHING);
         p.fill(Rect::from_center_size(c, Vec2::splat(r * 2.0)), crate::material::Corner::Capsule, bg);

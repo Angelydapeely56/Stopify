@@ -261,6 +261,7 @@ struct Live {
     /// Radius of the window corners in points, 0 for a surface without alpha.
     corner: f32,
     cursor: Cursor,
+    cursor_hidden: bool,
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
@@ -562,7 +563,7 @@ impl<A: App> Host<A> {
         let settled_scale = window.scale_factor().max(0.25);
         let settled_monitor = monitor_key(&window);
         let settled_size = window.inner_size();
-        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None })
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None })
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
@@ -606,7 +607,7 @@ impl<A: App> Host<A> {
                 let settled_scale = window.scale_factor().max(0.25);
                 let settled_monitor = monitor_key(&window);
                 let settled_size = window.inner_size();
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None });
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, cursor_hidden: false, access, ime: None, settled_scale, settled_monitor, settled_size, pending_monitor: None });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -647,6 +648,14 @@ impl<A: App> Host<A> {
         self.ctx.zoom = ppp / scale as f32;
         let size = vec2(width as f32, height as f32) / ppp;
         let mut events = std::mem::take(&mut self.events);
+        // Track cursor position globally on Windows while MMB autoscroll is active so
+        // moving over the titlebar (HTCAPTION) or taskbar keeps scrolling smoothly.
+        #[cfg(windows)]
+        if self.ctx.autoscrolling()
+            && let Some(p) = win32_cursor_in_client(&live.window, ppp)
+        {
+            events.push(Event::PointerMoved(p));
+        }
         // A new scale moves everything under a pointer that rests.
         let old = self.ctx.pixels_per_point;
         if old != ppp
@@ -772,20 +781,28 @@ impl<A: App> Host<A> {
             let _ = t.out.flush();
         }
 
+        let pointer_inside = self.ctx.input.pointer.is_some_and(|p| self.ctx.screen.contains(p));
+        let want_hidden = self.ctx.cursor == Cursor::AllScroll && pointer_inside;
+        if live.cursor_hidden != want_hidden {
+            live.cursor_hidden = want_hidden;
+            live.window.set_cursor_visible(!want_hidden);
+        }
         if live.cursor != self.ctx.cursor {
             live.cursor = self.ctx.cursor;
-            live.window.set_cursor(match live.cursor {
-                Cursor::Default => CursorIcon::Default,
-                Cursor::Pointer => CursorIcon::Pointer,
-                Cursor::Text => CursorIcon::Text,
-                Cursor::Grab => CursorIcon::Default,
-                Cursor::AllScroll => CursorIcon::AllScroll,
-                Cursor::ResizeHorizontal => CursorIcon::EwResize,
-                Cursor::ResizeVertical => CursorIcon::NsResize,
-                Cursor::ResizeNwSe => CursorIcon::NwseResize,
-                Cursor::ResizeNeSw => CursorIcon::NeswResize,
-                Cursor::NotAllowed => CursorIcon::NotAllowed,
-            });
+            if self.ctx.cursor != Cursor::AllScroll {
+                live.window.set_cursor(match live.cursor {
+                    Cursor::Default => CursorIcon::Default,
+                    Cursor::Pointer => CursorIcon::Pointer,
+                    Cursor::Text => CursorIcon::Text,
+                    Cursor::Grab => CursorIcon::Default,
+                    Cursor::AllScroll => CursorIcon::AllScroll,
+                    Cursor::ResizeHorizontal => CursorIcon::EwResize,
+                    Cursor::ResizeVertical => CursorIcon::NsResize,
+                    Cursor::ResizeNwSe => CursorIcon::NwseResize,
+                    Cursor::ResizeNeSw => CursorIcon::NeswResize,
+                    Cursor::NotAllowed => CursorIcon::NotAllowed,
+                });
+            }
         }
         self.was_animating = self.ctx.wants_repaint();
         self.redraw |= self.was_animating;
@@ -1018,7 +1035,13 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 let p = position.to_logical::<f32>(ppp);
                 self.events.push(Event::PointerMoved(vec2(p.x, p.y)));
             }
-            WindowEvent::CursorLeft { .. } => self.events.push(Event::PointerLeft),
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(live) = &mut self.live {
+                    live.cursor_hidden = false;
+                    live.window.set_cursor_visible(true);
+                }
+                self.events.push(Event::PointerLeft);
+            }
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
                 (ElementState::Pressed, MouseButton::Left) => self.events.push(Event::PointerDown),
                 (ElementState::Released, MouseButton::Left) => self.events.push(Event::PointerUp),
@@ -1092,7 +1115,15 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::Ime(Ime::Preedit(t, c)) => self.events.push(Event::Preedit(t, c)),
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
-            WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
+            WindowEvent::Focused(f) => {
+                if !f
+                    && let Some(live) = &mut self.live
+                {
+                    live.cursor_hidden = false;
+                    live.window.set_cursor_visible(true);
+                }
+                self.events.push(Event::Focus(f));
+            }
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
             WindowEvent::Resized(new_size) => {
                 if let Some(live) = &mut self.live
@@ -1249,6 +1280,27 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
 }
 
 /// Stable identifier for the monitor currently holding `window`.
+/// Physical cursor position converted into logical coordinates relative to the window client area.
+#[cfg(windows)]
+fn win32_cursor_in_client(window: &Window, ppp: f32) -> Option<crate::geometry::Vec2> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetCursorPos(point: *mut Point) -> i32;
+    }
+    let origin = window.inner_position().ok()?;
+    let mut pt = Point { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return None;
+    }
+    let scale = ppp.max(0.25);
+    Some(vec2((pt.x - origin.x) as f32 / scale, (pt.y - origin.y) as f32 / scale))
+}
+
 fn monitor_key(window: &Window) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
     let m = window.current_monitor()?;
     // On Windows winit can panic when reading geometry of a monitor that was just unplugged.
