@@ -1346,6 +1346,11 @@ fn playback_audio_uri(v: &Value, uri: &str) -> Option<String> {
         if kind == "VIDEO" {
             continue;
         }
+        if item.get("playable").and_then(Value::as_bool) == Some(false)
+            || item.pointer("/playability/playable").and_then(Value::as_bool) == Some(false)
+        {
+            continue;
+        }
         let resolved = item
             .pointer("/metadata/uri")
             .and_then(Value::as_str)

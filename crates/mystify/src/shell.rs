@@ -654,7 +654,10 @@ impl Desk {
     }
     /// Updates hover-to-reveal sidebar state and returns its `[0, 1]` slide animation value.
     pub fn update_hover_sidebar(&mut self, ctx: &mut Context, top: f32, bottom: f32, open_right: f32) -> f32 {
-        let force_open = self.v.library_search || self.v.library_typing || ctx.popup_open(Self::sort_id());
+        let force_open = self.v.library_search
+            || self.v.library_typing
+            || ctx.popup_open(Self::sort_id())
+            || ctx.dragged::<library::DraggedSongs>().is_some();
         let hold_if_open = self.v.menu.is_some() || ctx.input.down;
         let (next_open, next_leave, wake_in) = step_hover_sidebar(
             self.v.sidebar_hover_open,
@@ -791,6 +794,7 @@ impl Desk {
             self.updater.show(ctx, self.extra.reduce);
         }
         self.dj_dismiss(ctx);
+        self.draw_song_drag_preview(ctx);
     }
     /// The page of the current route with its transitions. `insets` keep room for bars that
     /// float over `body`, `fade` dissolves the edges.

@@ -2,13 +2,16 @@
 //! window forward instead of creating another copy.
 use std::time::{Duration, Instant};
 
-/// Installed copies are called `Mystify.exe`, downloaded ones carry the version in their name.
+/// Installed copies are called `Mystify.exe` (or legacy `Stopify.exe`), downloaded ones carry the version in their name.
 #[cfg(any(windows, test))]
 fn player_file(path: &std::path::Path) -> bool {
     let name = path.to_string_lossy().to_ascii_lowercase();
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     name.strip_suffix(".exe")
-        .and_then(|name| name.strip_prefix("mystify"))
+        .and_then(|name| {
+            name.strip_prefix("mystify")
+                .or_else(|| name.strip_prefix("stopify"))
+        })
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ' ', '(', '_', '.']))
 }
 
@@ -130,7 +133,10 @@ mod imp {
         let mut text = [0u16; 64];
         let len = GetWindowTextW(hwnd, &mut text);
         if len > 0
-            && String::from_utf16_lossy(&text[..len as usize]) == "Mystify"
+            && matches!(
+                String::from_utf16_lossy(&text[..len as usize]).as_str(),
+                "Mystify" | "Stopify"
+            )
             && is_player(window_pid(hwnd))
             && !search.found.contains(&hwnd)
         {
@@ -420,6 +426,7 @@ mod tests {
             r"C:\Users\a\Downloads\Mystify-0.2.0-Portable.exe",
             r"C:\Users\a\Downloads\Mystify-0.2.0-Setup.exe",
             r"C:\Users\a\Downloads\mystify-0.2.0-portable (1).exe",
+            r"D:\Stopify\Stopify.exe",
         ] {
             assert!(player_file(Path::new(path)), "{path}");
         }

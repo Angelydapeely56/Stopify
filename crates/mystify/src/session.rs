@@ -1584,7 +1584,7 @@ impl Desk {
             .play_context(label.into(), uri.into(), tracks, start)
     }
     pub fn single(&mut self, t: &Track) {
-        if self.track_blocked(t) {
+        if !t.is_playable() || self.track_blocked(t) {
             return;
         }
         self.dj.cancel();

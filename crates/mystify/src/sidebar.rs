@@ -234,16 +234,30 @@ impl Desk {
                     continue;
                 }
                 let (r, h) = hit(ui, ("played", n), b, item_title(&i.uri, &i.title));
+                if i.uri.starts_with("spotify:track:") {
+                    self.maybe_start_song_drag(ui.ctx, r.id, || {
+                        vec![Track {
+                            uri: i.uri.clone(),
+                            title: i.title.clone(),
+                            artist_names: i.subtitle.clone(),
+                            art: i.art.clone(),
+                            color: i.color,
+                            playable: true,
+                            ..Default::default()
+                        }]
+                    });
+                }
                 let on = self.audio.now_playing.as_ref().is_some_and(|t| t.uri == i.uri);
                 self.side_row(ui, b, i, false, h, on);
                 let c = Card { uri: i.uri.clone(), kind: i.kind, title: i.title.clone(), subtitle: i.subtitle.clone(), art: i.art.clone(), color: i.color, round: false, track: None };
                 let menu = self.card_target(&c);
                 self.v.right_targets.push((b, menu.clone()));
-                if r.secondary_clicked || r.clicked() && on_menu(ui, b) {
+                let dragging = ui.ctx.dragged::<library::DraggedSongs>().is_some();
+                if r.secondary_clicked || r.clicked() && !dragging && on_menu(ui, b) {
                     self.popup(ui.ctx, menu)
-                } else if r.clicked() && on {
+                } else if r.clicked() && !dragging && on {
                     self.toggle()
-                } else if r.clicked() {
+                } else if r.clicked() && !dragging {
                     match Route::link(&i.uri) {
                         Some(route) => self.play_route(ui.ctx, route),
                         None => self.open(ui.ctx, &i.uri),

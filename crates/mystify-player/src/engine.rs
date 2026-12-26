@@ -645,6 +645,14 @@ impl Engine {
         let mut auto = self.pending_auto;
         self.pending_auto = false;
         'load: loop {
+            if !track.is_playable() {
+                if let Some(next) = self.skip_broken(auto) {
+                    track = next;
+                    continue 'load;
+                }
+                self.fail("This song is not available.".into());
+                return;
+            }
             track = self.begin_track(track);
             self.release_load(Some(&track.uri));
             if let Some(clip) = &track.narration {
@@ -960,7 +968,13 @@ impl Engine {
             self.transfer_sync = None;
         }
         match cmd {
-            PlayerCommand::PlayOnce(track) => return self.play_once(track, None),
+            PlayerCommand::PlayOnce(track) => {
+                if !track.is_playable() {
+                    self.fail("This song is not available.".into());
+                    return false;
+                }
+                return self.play_once(track, None);
+            }
             PlayerCommand::PlayClip { track, start_ms } => return self.play_once(track, Some(start_ms)),
             PlayerCommand::EndClips => return self.sessions.in_clip() && self.finish_once(),
             PlayerCommand::Undo => return self.undo(),
@@ -1083,11 +1097,17 @@ impl Engine {
                 self.publish();
             }
             PlayerCommand::AddToQueue(t) => {
+                if !t.is_playable() {
+                    return false;
+                }
                 self.queue.add_to_queue(t);
                 self.sync_queue_state();
                 self.publish();
             }
             PlayerCommand::PlayNext(t) => {
+                if !t.is_playable() {
+                    return false;
+                }
                 self.queue.play_next(t);
                 self.sync_queue_state();
                 self.publish();
@@ -1099,6 +1119,11 @@ impl Engine {
                 start,
             } => {
                 if tracks.is_empty() { return false; }
+                let idx = start.min(tracks.len() - 1);
+                if !tracks[idx].is_playable() {
+                    self.fail("This song is not available.".into());
+                    return false;
+                }
                 self.leave_context();
                 self.queue.set_context(label, uri, tracks, start);
                 self.autoplay = None;
@@ -1111,6 +1136,10 @@ impl Engine {
                 return true;
             }
             PlayerCommand::PlayTrack(t) => {
+                if !t.is_playable() {
+                    self.fail("This song is not available.".into());
+                    return false;
+                }
                 self.leave_context();
                 self.queue.set_single(t.clone());
                 self.autoplay = None;

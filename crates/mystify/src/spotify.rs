@@ -485,7 +485,10 @@ impl Desk {
         let art = sub(a, 12., 12., 56., 56.);
         self.now_cover(ui, art);
         let r = hit(ui, "expand", art, tr("Expand player")).0;
-        if r.clicked() && !self.v.expanded {
+        if let Some(t) = self.audio.now_playing.clone().filter(library::can_drag_track) {
+            self.maybe_start_song_drag(ui.ctx, r.id, || vec![t]);
+        }
+        if r.clicked() && !self.v.expanded && ui.ctx.dragged::<library::DraggedSongs>().is_none() {
             if self.editing_mix() {
                 self.request_mix_action(mixer::MixAction::ExpandPlayer, ui.ctx);
             } else {

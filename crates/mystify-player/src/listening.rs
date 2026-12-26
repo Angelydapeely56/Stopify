@@ -1253,4 +1253,29 @@ mod tests {
         assert!(e.state.upcoming.iter().any(|u| u.track.title == "q1"));
         assert!(e.state.upcoming.iter().any(|u| u.track.title == "auto2"));
     }
+
+    #[test]
+    fn unplayable_tracks_are_rejected_without_relinking_or_queuing() {
+        let (mut e, _) = engine();
+        let mut gone = track("gone");
+        gone.playable = false;
+
+        assert!(!e.apply_meta_command(PlayTrack(gone.clone())));
+        assert!(e.pending.is_none());
+        assert!(e.state.error.as_deref().is_some_and(|m| m.contains("not available")));
+
+        e.state.error = None;
+        assert!(!e.apply_meta_command(PlayContext {
+            label: "Liked Songs".into(),
+            uri: "spotify:collection:tracks".into(),
+            tracks: vec![gone.clone(), track("other")],
+            start: 0,
+        }));
+        assert!(e.pending.is_none());
+        assert!(e.state.error.is_some());
+
+        e.apply_meta_command(AddToQueue(gone.clone()));
+        e.apply_meta_command(PlayNext(gone));
+        assert!(e.queue.up_next.is_empty());
+    }
 }

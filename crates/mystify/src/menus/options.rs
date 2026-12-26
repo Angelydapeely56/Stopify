@@ -173,18 +173,22 @@ impl Desk {
     fn song_options(&self, t: &Track, src: Option<&(String, String)>, ctx: &Context) -> Vec<Entry> {
         let mut list = Vec::new();
         let local = local_files::is_local_uri(&t.uri);
-        list.push(Entry::new(Icon::Play, tr("Play"), Do::PlayTrack));
-        list.push(Entry::new(Icon::Play, tr("Play once"), Do::PlayOnce));
-        list.push(Entry::new(Icon::Forward, tr("Play next"), Do::Queue(true)));
+        let available = t.is_playable();
+        if available {
+            list.push(Entry::new(Icon::Play, tr("Play"), Do::PlayTrack));
+            list.push(Entry::new(Icon::Play, tr("Play once"), Do::PlayOnce));
+            list.push(Entry::new(Icon::Forward, tr("Play next"), Do::Queue(true)));
+        }
         if !local {
-            list.push(
-                Entry::submenu(
-                    Icon::Plus,
-                    tr("Add to playlist"),
-                    SubKind::Pick(Box::new(t.clone())),
-                )
-                .divider(),
+            let mut add = Entry::submenu(
+                Icon::Plus,
+                tr("Add to playlist"),
+                SubKind::Pick(Box::new(t.clone())),
             );
+            if available {
+                add = add.divider();
+            }
+            list.push(add);
             if t.uri.starts_with("spotify:track:") {
                 let saved = self.saved(&t.uri);
                 list.push(Entry::new(
@@ -198,11 +202,13 @@ impl Desk {
                 ));
             }
         }
-        list.push(Entry::new(
-            Icon::Queue,
-            tr("Add to queue"),
-            Do::Queue(false),
-        ));
+        if available {
+            list.push(Entry::new(
+                Icon::Queue,
+                tr("Add to queue"),
+                Do::Queue(false),
+            ));
+        }
         if !local && offline::can_download(t) {
             list.push(Entry::new(
                 Icon::Download,
