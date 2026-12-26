@@ -14,6 +14,10 @@
 
 </div>
 
+<p align="center">
+  <img src="docs/images/home.webp" alt="Mystify Home page in Liquid Glass look">
+</p>
+
 Mystify puts your music, lyrics, and queue in one window. Pin your library beside an album, tuck it away for a listening session, or switch to the mini-player while you work. The interface renders directly on the GPU and runs without Electron or Chromium.
 
 ## What's new in 0.6.1
@@ -47,20 +51,13 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\your-downloaded-file.exe'
 
 Open **Settings → Appearance → New theme** to adjust colors, fonts, spacing, and corners with a live preview. Drop a shared theme file onto the window to use it. Under **Automatic themes**, choose day and night presets and set a schedule or follow Windows.
 
-<details>
-<summary><strong>See the interface</strong> · Screenshots from earlier builds</summary>
+<p align="center">
+  <img src="docs/images/spotify.webp" alt="Album view in the flat layout">
+</p>
 
-![Home in Liquid Glass](docs/images/home.webp)
-
-| Album view | Theme settings |
-| --- | --- |
-| ![Album and tracks](docs/images/spotify.webp) | ![Appearance presets](docs/images/themes.webp) |
-| **Synced lyrics** | **Equalizer** |
-| ![Lyrics panel](docs/images/lyrics.webp) | ![Live frequency spectrum](docs/images/equalizer.webp) |
-
-The screenshots use fictional artists, tracks, and artwork.
-
-</details>
+<p align="center">
+  <img src="docs/images/themes.webp" alt="Themes and appearance settings">
+</p>
 
 ## Features
 
@@ -112,6 +109,18 @@ Press **Ctrl+H** to search the **Timeline** or open **Listening stats**. See you
 - Select this computer in **Spotify Connect** to control playback from your phone.
 - Open **Settings → System → About** for the changelog and update checks. You choose when to install an available update.
 
+<p align="center">
+  <img src="docs/images/equalizer.webp" alt="Mystify equalizer with live frequency spectrum">
+</p>
+
+<p align="center">
+  <img src="docs/images/lyrics.webp" alt="Word-by-word synced lyrics">
+</p>
+
+<p align="center">
+  <img src="docs/images/sections.webp" alt="Customizing Home page sections">
+</p>
+
 ## Extensions
 
 Drag a JavaScript file onto Mystify or choose **Add extension** in the Extensions tab. Review its permissions before enabling it. Extensions can see what you play and may request network or playlist access.
@@ -148,7 +157,7 @@ Search existing issues first. For bugs, describe what you did, what you expected
 
 ## Independent project
 
-Mystify is an unofficial client. It is not affiliated with, endorsed by, or sponsored by Spotify AB. Spotify and its logo are trademarks of their respective owners. Spotify’s terms apply when you use its service.
+Mystify is an unofficial client. It is not affiliated with, endorsed by, or sponsored by Spotify AB. Spotify and its logo are trademarks of their respective owners. Spotify’s terms apply when you use its service. All artists, songs, and album covers shown in screenshots are fictional placeholders.
 
 ## License
 
