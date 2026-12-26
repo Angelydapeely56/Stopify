@@ -1946,7 +1946,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mystify"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -1955,6 +1955,8 @@ dependencies = [
  "futures-util",
  "image",
  "libc",
+ "mystify-core",
+ "mystify-player",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -1968,8 +1970,6 @@ dependencies = [
  "rust_h264",
  "serde",
  "serde_json",
- "mystify-core",
- "mystify-player",
  "tokio",
  "tokio-tungstenite",
  "uuid",
@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "mystify-audio"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "claxon",
  "cpal",
@@ -1995,18 +1995,18 @@ dependencies = [
 
 [[package]]
 name = "mystify-core"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "mystify-audio",
+ "mystify-proto",
  "quick-xml",
  "reqwest",
  "ring",
  "security-framework",
  "serde",
  "serde_json",
- "mystify-audio",
- "mystify-proto",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
@@ -2015,18 +2015,18 @@ dependencies = [
 
 [[package]]
 name = "mystify-player"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
- "serde",
- "serde_json",
  "mystify-audio",
  "mystify-core",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "mystify-proto"
-version = "0.6.1"
+version = "0.6.2"
 
 [[package]]
 name = "naga"
