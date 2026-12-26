@@ -1,19 +1,15 @@
-# Stopify 0.6.1
+# Mystify 0.6.1
 
 ## What’s new
 
-- **Hoverable auto-hide sidebar:** enable **Auto-hide sidebar (show on hover)** in **Settings → Appearance** or click the pin icon in the sidebar header to tuck the library away and reveal it smoothly when hovering the left edge.
-- **Per-Monitor V2 DPI awareness & cross-monitor resizing:** Stopify is now Per-Monitor V2 DPI-aware on Windows and proportionally resizes when moved between monitors of different resolutions or DPI scales (including 4K DSR, 2K, and 1080p) so the window never blows up or overflows.
-- **Spotify & third-party listening history reporting:** fixed playback telemetry (`RawCoreStream` / `RawCoreStreamSegment`) monotonic timestamps, completion reasons (`trackdone`), track positions, and session IDs so finished plays are properly recorded in Spotify's recently played history and trackers like Stats.fm.
-- **Search plays like Spotify:** playing a song from Search now plays that song alone and lets Spotify Autoplay queue similar recommendations, instead of queuing every other search result.
-- **Queue cleanup buttons:** added a **Clear all** button in the Queue panel, **Clear** buttons on every queue section (*Added by you*, *From …*, and *Similar songs*), and per-track remove buttons — all backed by **Undo**.
+- **More room for music.** Unpin the library to hide it. Move the pointer to the left edge to bring it back, or keep it open with the pin. You can also change this in Settings → Appearance.
+- **A cleaner queue.** Remove one song, clear a section, or choose Clear all. Use Undo to restore what you removed.
+- **Play one search result.** Pick a song in Search to hear just that track. With Autoplay enabled, similar songs can follow.
+- **Move between monitors.** Mystify adjusts its size when you move it between screens with different resolutions or display scales.
+- **More accurate listening history.** Finished songs now report their timing and completion more reliably to Spotify and connected listening trackers.
 
 ## Downloads
 
-| File | Use it to |
-| --- | --- |
-| `Stopify-0.6.1-Setup.exe` | Install Stopify on Windows 10 or 11 |
-| `Stopify-0.6.1-Portable.exe` | Run Stopify without installing |
-| `SHA256SUMS.txt` | Check the SHA-256 hash of either download |
+Choose the file ending in `-Setup.exe` to install the app on Windows 10 or 11. Choose `-Portable.exe` to run it without installing. Older releases retain their original file names.
 
-The Windows builds are unsigned. Check the download against the matching entry in `SHA256SUMS.txt` before running it.
+The Windows builds are unsigned. Compare the SHA-256 hash of your download with its entry in `SHA256SUMS.txt` before running it.

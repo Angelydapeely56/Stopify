@@ -131,7 +131,7 @@ impl DspChannel {
                 buf[self.bs0 / 2..].copy_from_slice(&self.imdct[end..self.bs1 / 2]);
             }
 
-            // Changed for Stopify: samples above full scale are kept. Loud masters have them by
+            // Changed for Mystify: samples above full scale are kept. Loud masters have them by
             // the thousand, and cut off here they crackle at any volume.
         }
 

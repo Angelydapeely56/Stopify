@@ -1,0 +1,19 @@
+[package]
+name = "mystify-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+lab = ["mystify-audio/lab"]
+
+[dependencies]
+mystify-core = { path = "../mystify-core" }
+mystify-audio = { path = "../mystify-audio" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# Its silent output, so tests of the whole player are not heard.
+mystify-audio = { path = "../mystify-audio", features = ["lab"] }

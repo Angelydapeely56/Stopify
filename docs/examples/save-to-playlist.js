@@ -4,9 +4,9 @@
 // @category Playlists
 // @permission playlists
 // @version 1.0
-// @author Stopify
+// @author Mystify
 
-const { Player, Playbar, playlists, settings, showNotification } = Stopify;
+const { Player, Playbar, playlists, settings, showNotification } = Mystify;
 
 settings.define([{ id: "target", type: "playlist", label: "Playlist to save to" }]);
 

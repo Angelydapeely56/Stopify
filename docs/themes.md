@@ -1,6 +1,6 @@
 # Make a theme
 
-A theme changes the colors, corners, spacing, sizes, font and wallpaper of Stopify. You can make one
+A theme changes the colors, corners, spacing, sizes, font and wallpaper of Mystify. You can make one
 in Settings without any code, or write the file yourself.
 
 ## In Settings
@@ -10,7 +10,7 @@ in Settings without any code, or write the file yourself.
 3. Open **Colors** and **Shapes and sizes** and change what you like. The app follows right away.
 4. For another font, type its name under **Font**. It has to be installed on your computer.
 
-Stopify saves as you go. Your theme sits next to the built-in ones, so you can switch at any time.
+Mystify saves as you go. Your theme sits next to the built-in ones, so you can switch at any time.
 
 **Remove theme** takes it off the list. Its file stays in the themes folder with `.bak` at the end.
 Take that ending away to get the theme back.
@@ -20,18 +20,18 @@ Take that ending away to get the theme back.
 1. Choose **Themes folder** in **Settings → Appearance**.
 2. Send the `.css` file of your theme. If it has a wallpaper, send that picture too.
 
-To use a theme somebody sent you, drop the `.css` file on the Stopify window, or choose
-**Add theme…**. Keep its wallpaper in the same folder when you do, and Stopify takes both.
+To use a theme somebody sent you, drop the `.css` file on the Mystify window, or choose
+**Add theme…**. Keep its wallpaper in the same folder when you do, and Mystify takes both.
 
 A theme can't run anything or reach the internet. It only changes how the app looks.
 
-To have your theme come with Stopify, [suggest it](https://github.com/Angelydapeely56/Stopify#suggest-a-feature)
+To have your theme come with Mystify, [suggest it](https://github.com/Angelydapeely56/Mystify#suggest-a-feature)
 with the file and a screenshot.
 
 ## Write the file yourself
 
 Every `.css` file in the themes folder is a theme. Choose **Open file** below your theme to edit it.
-Stopify shows your changes about a second after you save.
+Mystify shows your changes about a second after you save.
 
 ```css
 /*
@@ -61,7 +61,7 @@ Stopify shows your changes about a second after you save.
 
 You can leave out anything. Buttons and the play button take their colors from the main ones unless
 you set them. A complete example to start from:
-[neon-night.css](https://github.com/Angelydapeely56/Stopify/blob/main/docs/examples/neon-night.css).
+[neon-night.css](https://github.com/Angelydapeely56/Mystify/blob/main/docs/examples/neon-night.css).
 
 The lines at the top are optional:
 
@@ -93,7 +93,7 @@ The lines at the top are optional:
 Colors can be `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `hsla()`. `var(--name)` works too.
 
 Liquid Glass panels are see-through, so `--panel`, `--raised` and `--hover` show mostly in the
-Spotify layout. The playing song tints the glow of the Liquid Glass background. Set `--bg-glow` to
+Mystify layout. The playing song tints the glow of the Liquid Glass background. Set `--bg-glow` to
 keep one color, or `transparent` for no glow.
 
 ### Shapes and sizes
@@ -131,7 +131,7 @@ wallpaper of the theme.
 
 ## What a theme can't change
 
-Stopify is not a web page, so other CSS has no effect. A theme can't move buttons, hide parts of the
+Mystify is not a web page, so other CSS has no effect. A theme can't move buttons, hide parts of the
 app or add new ones. Some of that is in Settings:
 
 - **Settings → Appearance** has the layout, the zoom, the columns of song lists and a library that
@@ -140,7 +140,7 @@ app or add new ones. Some of that is in Settings:
 - The sections on Home can be moved and hidden.
 
 New buttons are possible with an
-[extension](https://github.com/Angelydapeely56/Stopify/blob/main/docs/extensions.md).
+[extension](https://github.com/Angelydapeely56/Mystify/blob/main/docs/extensions.md).
 
 ## Change every theme at once
 
@@ -152,8 +152,8 @@ top of whichever theme you choose. It takes the same variables, except the font 
 An extension can set the same variables while the app runs, for example to match the cover:
 
 ```js
-Stopify.theme.set({ accent: "#5cc8ff", buttonRadius: "6px" });
-Stopify.theme.reset();
+Mystify.theme.set({ accent: "#5cc8ff", buttonRadius: "6px" });
+Mystify.theme.reset();
 ```
 
 This goes on top of the theme and `custom.css`. The font and wallpaper can't be set this way.
@@ -161,5 +161,5 @@ This goes on top of the theme and `custom.css`. The font and wallpaper can't be 
 ## Add a theme to the app
 
 Built-in themes are one line each in
-[`themes.rs`](https://github.com/Angelydapeely56/Stopify/blob/main/crates/stopify/src/themes.rs).
-[Change the app](https://github.com/Angelydapeely56/Stopify/blob/main/docs/app.md) has the steps.
+[`themes.rs`](https://github.com/Angelydapeely56/Mystify/blob/main/crates/mystify/src/themes.rs).
+[Change the app](https://github.com/Angelydapeely56/Mystify/blob/main/docs/app.md) has the steps.
