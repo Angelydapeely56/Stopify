@@ -181,7 +181,8 @@ impl Stopify {
         // On Windows winit panics when asked for the size of a monitor that was just unplugged.
         let Some(m) = monitor.filter(|m| !cfg!(windows) || m.refresh_rate_millihertz().is_some()) else { return false };
         let size = m.size();
-        let display = display_scale(size.width.min(size.height) as f32 / w.scale_factor() as f32);
+        let scale = m.scale_factor().max(0.25) as f32;
+        let display = display_scale(size.width.min(size.height) as f32 / scale);
         self.display.replace(display) != Some(display)
     }
     fn sync_tray_visibility(&self) {

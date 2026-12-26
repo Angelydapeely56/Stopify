@@ -347,9 +347,47 @@ pub(super) struct ReturnPoint {
     clip: bool,
 }
 
+struct QueueSnapshot {
+    up_next: Vec<Track>,
+    context_tracks: Vec<Track>,
+    context_index: usize,
+    shuffle_order: Vec<usize>,
+    shuffle_pos: usize,
+    autoplay_tracks: Vec<Track>,
+    autoplay_next: usize,
+    autoplay_current: Option<usize>,
+}
+
+impl QueueSnapshot {
+    fn capture(q: &QueueModel) -> Self {
+        Self {
+            up_next: q.up_next.clone(),
+            context_tracks: q.context_tracks.clone(),
+            context_index: q.context_index,
+            shuffle_order: q.shuffle_order.clone(),
+            shuffle_pos: q.shuffle_pos,
+            autoplay_tracks: q.autoplay_tracks.clone(),
+            autoplay_next: q.autoplay_next,
+            autoplay_current: q.autoplay_current,
+        }
+    }
+
+    fn restore(self, q: &mut QueueModel) {
+        q.up_next = self.up_next;
+        q.context_tracks = self.context_tracks;
+        q.context_index = self.context_index;
+        q.shuffle_order = self.shuffle_order;
+        q.shuffle_pos = self.shuffle_pos;
+        q.autoplay_tracks = self.autoplay_tracks;
+        q.autoplay_next = self.autoplay_next;
+        q.autoplay_current = self.autoplay_current;
+    }
+}
+
 enum Undo {
     Switch(Arc<Session>),
     Removed(usize, Vec<Track>),
+    Queue(QueueSnapshot),
 }
 
 impl Drop for Sessions {
@@ -621,8 +659,72 @@ impl Engine {
         self.publish();
     }
 
+    pub(super) fn remove_upcoming(&mut self, source: UpcomingSource) {
+        match source {
+            UpcomingSource::UserQueue(i) => self.remove_queued(Some(i)),
+            UpcomingSource::Context(i) => {
+                let snap = QueueSnapshot::capture(&self.queue);
+                if self.queue.remove_context_upcoming(i) {
+                    self.sessions.undo = Some(Undo::Queue(snap));
+                    self.sync_queue_state();
+                    self.publish();
+                }
+            }
+            UpcomingSource::Autoplay(i) => {
+                let snap = QueueSnapshot::capture(&self.queue);
+                if self.queue.remove_autoplay(i) {
+                    self.sessions.undo = Some(Undo::Queue(snap));
+                    self.sync_queue_state();
+                    self.publish();
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear_context_upcoming(&mut self) {
+        let snap = QueueSnapshot::capture(&self.queue);
+        if self.queue.clear_context_upcoming() {
+            self.sessions.undo = Some(Undo::Queue(snap));
+            self.sync_queue_state();
+            self.publish();
+        }
+    }
+
+    pub(super) fn clear_autoplay(&mut self) {
+        let snap = QueueSnapshot::capture(&self.queue);
+        let cleared = self.queue.clear_autoplay();
+        let had_job = self.autoplay.take().is_some();
+        if cleared || had_job {
+            self.autoplay_suppress = self.autoplay_seed();
+            if cleared {
+                self.sessions.undo = Some(Undo::Queue(snap));
+            }
+            self.sync_queue_state();
+            self.publish();
+        }
+    }
+
+    pub(super) fn clear_upcoming(&mut self) {
+        let snap = QueueSnapshot::capture(&self.queue);
+        let mut changed = !self.queue.up_next.is_empty();
+        self.queue.up_next.clear();
+        changed |= self.queue.clear_context_upcoming();
+        changed |= self.queue.clear_autoplay();
+        let had_job = self.autoplay.take().is_some();
+        if changed || had_job {
+            self.autoplay_suppress = self.autoplay_seed();
+            if changed {
+                self.sessions.undo = Some(Undo::Queue(snap));
+            }
+            self.sync_queue_state();
+            self.publish();
+        }
+    }
+
     pub(super) fn undo(&mut self) -> bool {
-        if self.sessions.once.is_some() && !matches!(self.sessions.undo, Some(Undo::Removed(..))) {
+        if self.sessions.once.is_some()
+            && !matches!(self.sessions.undo, Some(Undo::Removed(..) | Undo::Queue(..)))
+        {
             return self.finish_once();
         }
         match self.sessions.undo.take() {
@@ -634,6 +736,13 @@ impl Engine {
             Some(Undo::Removed(i, tracks)) => {
                 let index = i.min(self.queue.up_next.len());
                 self.queue.up_next.splice(index..index, tracks);
+                self.sync_queue_state();
+                self.publish();
+                false
+            }
+            Some(Undo::Queue(snap)) => {
+                snap.restore(&mut self.queue);
+                self.autoplay_suppress = None;
                 self.sync_queue_state();
                 self.publish();
                 false
@@ -1116,5 +1225,32 @@ mod tests {
         assert_eq!(e.state.output_lost_serial, 2);
         assert_eq!(e.state.position_ms, 7000);
         assert!(e.state.paused && !e.state.audio_loading);
+    }
+
+    #[test]
+    fn clear_upcoming_and_remove_upcoming_clean_all_sections_with_undo() {
+        let (mut e, _) = engine();
+        e.apply_meta_command(playlist("mix"));
+        e.state.now_playing = e.pending.take();
+        e.apply_meta_command(AddToQueue(track("q1")));
+        e.queue.append_autoplay(vec![track("auto1"), track("auto2")]);
+        e.sync_queue_state();
+
+        // Remove one context track ("b" at index 1) and one autoplay track ("auto1" at index 0).
+        e.apply_meta_command(RemoveUpcoming(UpcomingSource::Context(1)));
+        assert!(!e.state.upcoming.iter().any(|u| u.track.title == "b"));
+        e.apply_meta_command(RemoveUpcoming(UpcomingSource::Autoplay(0)));
+        assert!(!e.state.upcoming.iter().any(|u| u.track.title == "auto1"));
+
+        // Clear all upcoming (user queue + remaining context + autoplay).
+        e.apply_meta_command(ClearUpcoming);
+        assert!(e.state.upcoming.is_empty());
+        assert_eq!(e.queue.current_track().unwrap().title, "a");
+        assert!(e.state.can_undo);
+
+        // Undo restores the cleared upcoming tracks without restarting the current song.
+        assert!(!e.apply_meta_command(Undo));
+        assert!(e.state.upcoming.iter().any(|u| u.track.title == "q1"));
+        assert!(e.state.upcoming.iter().any(|u| u.track.title == "auto2"));
     }
 }

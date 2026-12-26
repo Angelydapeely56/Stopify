@@ -68,12 +68,26 @@ impl Desk {
 
         let (top, bottom) = (strip + TOP, s.bottom() - BAR);
         let h = bottom - top;
-        let shelf = rect(gap, top, lerp(self.library_width(room), RAIL, fold), h);
+        let shelf_w = lerp(self.library_width(room), RAIL, fold);
+        let full_page = mix_editor && mix_full >= 0.999;
+        let auto_hide = self.extra.auto_hide_sidebar && !full_page && expand < 0.999;
+        let hover_t = if auto_hide {
+            self.update_hover_sidebar(ctx, top, bottom, gap + shelf_w)
+        } else {
+            self.v.sidebar_hover_open = false;
+            self.v.sidebar_leave_at = None;
+            1.
+        };
+        let shelf = if auto_hide {
+            rect(gap - (shelf_w + gap + 8.) * (1. - hover_t), top, shelf_w, h)
+        } else {
+            rect(gap, top, shelf_w, h)
+        };
         // Without room for a page next to it the side panel lies on top of the page.
         let covers = s.width() - RAIL - side_w - 4. * gap < PAGE_MIN;
         let side_top = lerp(top, strip + gap, expand);
         let side = Rect { min: vec2(s.right() - (side_w + gap) * pane, side_top), max: vec2(s.right() - (side_w + gap) * pane + side_w, lerp(bottom, s.bottom() - gap, expand)) };
-        let max_mix = (s.width() - shelf.right() - 3. * gap - 310.).clamp(296., 560.);
+        let max_mix = (s.width() - (if auto_hide { gap } else { shelf.right() }) - 3. * gap - 310.).clamp(296., 560.);
         let panel_w = self.mixer.panel_width.unwrap_or(s.width() * 0.23).clamp(296., max_mix);
         let base_mix = Rect {
             min: vec2(s.right() - gap - panel_w * mix_t, top),
@@ -84,8 +98,7 @@ impl Desk {
             min: vec2(lerp(base_mix.min.x, full_mix.min.x, mix_full), lerp(base_mix.min.y, full_mix.min.y, mix_full)),
             max: vec2(lerp(base_mix.max.x, full_mix.max.x, mix_full), lerp(base_mix.max.y, full_mix.max.y, mix_full)),
         };
-        let full_page = mix_editor && mix_full >= 0.999;
-        let overlay = mix_editor && base_mix.left() - shelf.right() - 2. * gap < 310.;
+        let overlay = mix_editor && base_mix.left() - (if auto_hide { gap } else { shelf.right() }) - 2. * gap < 310.;
         let right = if full_page || overlay {
             s.right()
         } else if mix_editor {
@@ -95,7 +108,7 @@ impl Desk {
         } else {
             side.left()
         };
-        let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) };
+        let main = Rect { min: vec2(if auto_hide { gap } else { shelf.right() + gap }, top), max: vec2(right - gap, bottom) };
         let list_find = self.v.playlist_find_open && self.can_find() && expand < 0.5 && !full_page && !lyrics_mode;
         let list_find_w = (main.width() - 2. * SIDE).clamp(240., 400.);
         let list_find_rect = rect(main.right() - list_find_w - SIDE, main.top() + 12., list_find_w, 44.);
@@ -103,17 +116,20 @@ impl Desk {
             Rect { min: vec2(0., bottom), max: s.max },
             if covers && pane_mode && !mix_editor { side } else { Rect::default() },
             if list_find { list_find_rect } else { Rect::default() },
+            if auto_hide && hover_t > 0.05 { shelf } else { Rect::default() },
         ];
 
         let has_bg = self.has_background();
         if expand < 0.999 {
             self.top_bar(ctx, rect(0., strip, s.width(), TOP), 1. - expand);
-            if !full_page {
+            if !full_page && !auto_hide {
                 slab("library", shelf, t.radius, has_bg).presence(1. - expand).show(ctx, |ui| {
                     ui.clip = ui.clip.intersect(shelf);
                     if fold > 0.5 { self.spotify_rail(ui) } else { self.spotify_shelf(ui) }
                 });
                 self.library_edge(ctx, shelf, edge, room);
+            } else if !full_page {
+                self.library_edge(ctx, shelf, edge.filter(|_| hover_t > 0.98), room);
             } else {
                 self.dj_button(rect(-99., -99., 32., 32.));
             }
@@ -137,6 +153,25 @@ impl Desk {
             self.v.page_targets = self.v.right_targets.len();
         } else {
             self.v.page_targets = 0;
+        }
+        if auto_hide {
+            if hover_t > 0.005 {
+                let tint = if has_bg { panel_color().fade(0.92) } else { panel_color() };
+                let elevated = Material { tint: Some(tint), shadow: 18., ..Material::REGULAR };
+                Panel::new("library", shelf)
+                    .padding(0.)
+                    .corner(t.radius)
+                    .material(elevated)
+                    .order(Order::Bar)
+                    .presence(hover_t * (1. - expand))
+                    .show(ctx, |ui| {
+                        ui.clip = ui.clip.intersect(shelf);
+                        if fold > 0.5 { self.spotify_rail(ui) } else { self.spotify_shelf(ui) }
+                    });
+            } else {
+                self.dj_button(rect(-99., -99., 32., 32.));
+            }
+            self.draw_sidebar_peek(ctx, top, bottom, (1. - hover_t) * (1. - expand));
         }
         if mix_editor && mix_t > 0.001 && expand < 0.999 {
             if mix_full < 0.001 && mix_t >= 0.999 {
@@ -349,14 +384,29 @@ impl Desk {
         let title = tr("Your Library");
         let name = ui.ctx.measure(title, 16., Weight::Bold).x + 36.;
         let (create, create_w) = (tr("Create"), ui.ctx.measure(tr("Create"), 14., Weight::Semibold).x + 48.);
-        let words = w >= name + create_w + 8.;
+        let words = w >= name + create_w + 44.;
         let size = if words { create_w } else { 32. };
-        let (r, h) = hit(ui, "fold", sub(b, 0., 0., name.min(w - size - 8.), 40.), tr("Show covers only"));
+        let (r, h) = hit(ui, "fold", sub(b, 0., 0., name.min((w - size - 44.).max(40.)), 40.), tr("Show covers only"));
         let c = muted_color().lerp(text_color(), h);
         ui.painter().icon(vec2(b.left() + 12., b.center().y), 24., Icon::Library, c);
-        text(ui, sub(b, 32., 0., w - size - 40., 40.), title, 16., Weight::Bold, WHITE);
+        text(ui, sub(b, 32., 0., (w - size - 76.).max(20.), 40.), title, 16., Weight::Bold, WHITE);
         if r.clicked() {
             self.fold_library(true)
+        }
+        let pin_tip = if self.extra.auto_hide_sidebar {
+            tr("Pin sidebar")
+        } else {
+            tr("Auto-hide sidebar")
+        };
+        if icon(
+            ui,
+            "auto-hide-sidebar",
+            sub(b, w - size - 36., 4., 32., 32.),
+            Icon::Pin,
+            pin_tip,
+            self.extra.auto_hide_sidebar,
+        ) {
+            self.toggle_auto_hide_sidebar();
         }
         let c = sub(b, w - size, 4., size, 32.);
         let pressed = if words { pill(ui, "create", c, create, Some(Icon::Plus), false) } else { icon(ui, "create", c, Icon::Plus, tr("Create playlist or folder"), false) };
@@ -394,8 +444,23 @@ impl Desk {
         if icon(ui, "unfold", b, Icon::Library, tr("Open library"), false) {
             self.fold_library(false)
         }
+        let pin_tip = if self.extra.auto_hide_sidebar {
+            tr("Pin sidebar")
+        } else {
+            tr("Auto-hide sidebar")
+        };
+        if icon(
+            ui,
+            "auto-hide-sidebar",
+            sub(a, a.width() * 0.5 - 17., 56., 34., 34.),
+            Icon::Pin,
+            pin_tip,
+            self.extra.auto_hide_sidebar,
+        ) {
+            self.toggle_auto_hide_sidebar();
+        }
         let shift = self.spotify_rail_download(ui, a);
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 60. + shift), max: a.max }, true)
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 96. + shift), max: a.max }, true)
     }
     fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {
         let color = self.cover_color(Some((&song.art, song.color)));

@@ -333,6 +333,14 @@ pub enum PlayerCommand {
     /// The system default changed while the user was following it.
     DefaultOutputChanged(Option<String>),
     ClearQueue,
+    /// Clears all upcoming tracks (user queue, remaining context, and autoplay continuation).
+    ClearUpcoming,
+    /// Clears remaining context tracks after the current track.
+    ClearContextUpcoming,
+    /// Clears upcoming autoplay recommendations.
+    ClearAutoplay,
+    /// Removes a single upcoming entry from the user queue, context, or autoplay tail.
+    RemoveUpcoming(UpcomingSource),
     PlayNext(Track),
     AddToQueue(Track),
     /// Plays the item at this index of the published `upcoming` snapshot.

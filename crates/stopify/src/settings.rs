@@ -599,6 +599,15 @@ impl Desk {
                     let next = !this.extra.compact;
                     this.fold_library(next)
                 }
+                if this.setting_switch(ui, tr("Auto-hide sidebar (show on hover)"), this.extra.auto_hide_sidebar) {
+                    this.extra.auto_hide_sidebar ^= true;
+                    this.v.sidebar_hover_open = false;
+                    this.v.sidebar_leave_at = None;
+                    this.save();
+                }
+                if this.extra.auto_hide_sidebar {
+                    setting_hint(ui, tr("Hides the left sidebar until you move the pointer to the left edge of the window."));
+                }
                 let cols = this.extra.track_columns;
                 let visible = cols.visible_count();
                 let col_state = if visible == 4 { tr("All").to_string() } else { format!("{visible}/4") };

@@ -234,6 +234,7 @@ impl Publisher {
         let changed_track = old.now_playing.as_ref().map(|t| &t.uri)
             != s.now_playing.as_ref().map(|t| &t.uri)
             || old.finished_serial != s.finished_serial
+            || old.playback_generation != s.playback_generation
             || old.context_index != s.context_index;
         let changed_queue = !Arc::ptr_eq(&old.upcoming, &s.upcoming);
         let changed = changed_track

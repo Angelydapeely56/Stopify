@@ -32,6 +32,23 @@ impl BarTool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueueGroup {
+    User,
+    Context,
+    Autoplay,
+}
+
+impl QueueGroup {
+    fn clear_command(self) -> PlayerCommand {
+        match self {
+            Self::User => PlayerCommand::ClearQueue,
+            Self::Context => PlayerCommand::ClearContextUpcoming,
+            Self::Autoplay => PlayerCommand::ClearAutoplay,
+        }
+    }
+}
+
 struct QueueEntry {
     snapshot: usize,
     key: String,
@@ -1075,18 +1092,18 @@ impl Desk {
         id: &'static str,
         label: &str,
         entries: &mut Vec<QueueEntry>,
-        clear: bool,
+        group: QueueGroup,
     ) {
         let flat = css::spotify();
+        let can_edit = self.remote_target().is_none();
         if flat {
             let b = sidebar::side_title(ui, label, 52.);
             let more = tr("Clear");
             let w = ui.ctx.measure(more, 12.6, Weight::Bold).x + 1.;
-            if clear
-                && self.remote_target().is_none()
-                && link_text_ex(ui, "clear", sub(b, b.width() - w, 0., w, b.height()), more, 12.6, Weight::Bold, MUTED).0
+            if can_edit
+                && link_text_ex(ui, ("clear", id), sub(b, b.width() - w, 0., w, b.height()), more, 12.6, Weight::Bold, MUTED).0
             {
-                self.player.send(PlayerCommand::ClearQueue)
+                self.player.send(group.clear_command())
             }
         }
         let b = if flat { Rect::default() } else { row(ui, 32.) };
@@ -1099,18 +1116,17 @@ impl Desk {
                 Weight::Semibold,
                 MUTED,
             );
-            if clear
-                && self.remote_target().is_none()
+            if can_edit
                 && pill(
                     ui,
-                    "clear",
+                    ("clear", id),
                     sub(b, b.width() - 64., 0., 64., 28.),
                     tr("Clear"),
                     None,
                     false,
                 )
             {
-                self.player.send(PlayerCommand::ClearQueue)
+                self.player.send(group.clear_command())
             }
         }
         if entries.is_empty() {
@@ -1132,11 +1148,11 @@ impl Desk {
             let h = ui
                 .ctx
                 .animate_bool(ui.make_id((id, &entry.key, "hover")), hovered, Tuning::SNAP);
-            if clear && self.remote_target().is_none() && h > 0.01 {
+            if can_edit && h > 0.01 {
                 ui.painter().icon(queue_remove_box(b).center(), 17., Icon::Close, text_color().fade(h));
             }
             if flat {
-                let b = if clear && self.remote_target().is_none() { queue_row_body(b) } else { b };
+                let b = if can_edit { queue_row_body(b) } else { b };
                 return self.side_row(ui, b, &recent_item_from_track(t), t.explicit, h, false);
             }
             ui.painter().fill(b, 12., Color::white(0.085 * h));
@@ -1166,7 +1182,7 @@ impl Desk {
                 Weight::Regular,
                 MUTED,
             );
-            if !clear || self.remote_target().is_some() || !hovered {
+            if !can_edit || !hovered {
                 right(
                     ui,
                     sub(b, b.width() - 52., 0., 46., 48.),
@@ -1216,18 +1232,16 @@ impl Desk {
                     .push((r.rect, Menu::track(t.clone(), None)));
             }
             let mut body = r.rect;
-            if let UpcomingSource::UserQueue(index) = entry.item.source {
-                if self.remote_target().is_none() {
-                    let remove = queue_remove_box(r.rect);
-                    if r.pointer.is_some_and(|p| remove.contains(p)) && r.hovered {
-                        tooltip(ui.ctx, r.id, remove, tr("Remove from queue"));
-                        if r.clicked() {
-                            self.player.send(PlayerCommand::RemoveQueued(index));
-                            continue;
-                        }
+            if can_edit {
+                let remove = queue_remove_box(r.rect);
+                if r.pointer.is_some_and(|p| remove.contains(p)) && r.hovered {
+                    tooltip(ui.ctx, r.id, remove, tr("Remove from queue"));
+                    if r.clicked() {
+                        self.player.send(PlayerCommand::RemoveUpcoming(entry.item.source));
+                        continue;
                     }
-                    body = queue_row_body(body);
                 }
+                body = queue_row_body(body);
             }
             let menu = flat && r.clicked() && sidebar::pressed_menu(ui, body);
             if r.clicked() && !menu {
@@ -1286,7 +1300,7 @@ impl Desk {
         let flat = css::spotify();
         if !user.is_empty() {
             let label = if flat { tr("Next in queue") } else { tr("Added by you") };
-            self.queue_group(ui, "queue-user", label, &mut user, true);
+            self.queue_group(ui, "queue-user", label, &mut user, QueueGroup::User);
         }
         if !context.is_empty() {
             let label = if !flat {
@@ -1296,11 +1310,11 @@ impl Desk {
             } else {
                 tf("Next from: {label}", &[("label", &audio.context_label)])
             };
-            self.queue_group(ui, "queue-context", &label, &mut context, false);
+            self.queue_group(ui, "queue-context", &label, &mut context, QueueGroup::Context);
         }
         if !autoplay.is_empty() {
             let label = if flat { tr("Next up") } else { tr("Similar songs") };
-            self.queue_group(ui, "queue-autoplay", label, &mut autoplay, false);
+            self.queue_group(ui, "queue-autoplay", label, &mut autoplay, QueueGroup::Autoplay);
         }
     }
     pub fn play_next_up(&mut self, ctx: &mut Context, n: usize) {

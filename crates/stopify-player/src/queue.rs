@@ -580,6 +580,77 @@ impl QueueModel {
         self.select_source(source)
     }
 
+    /// Removes one upcoming context track without disturbing the current track.
+    pub fn remove_context_upcoming(&mut self, index: usize) -> bool {
+        if index >= self.context_tracks.len()
+            || (self.autoplay_current.is_none() && index == self.context_index)
+        {
+            return false;
+        }
+        self.context_tracks.remove(index);
+        if index < self.context_index {
+            self.context_index -= 1;
+        }
+        if !self.shuffle_order.is_empty() {
+            if let Some(pos) = self.shuffle_order.iter().position(|&i| i == index) {
+                self.shuffle_order.remove(pos);
+                if pos < self.shuffle_pos {
+                    self.shuffle_pos -= 1;
+                }
+            }
+            for i in &mut self.shuffle_order {
+                if *i > index {
+                    *i -= 1;
+                }
+            }
+            if !self.shuffle_order.is_empty() {
+                self.shuffle_pos = self.shuffle_pos.min(self.shuffle_order.len() - 1);
+            } else {
+                self.shuffle_pos = 0;
+            }
+        }
+        true
+    }
+
+    /// Removes all upcoming context tracks, leaving only the current track in the context.
+    pub fn clear_context_upcoming(&mut self) -> bool {
+        if self.context_tracks.len() <= 1 || self.context_index >= self.context_tracks.len() {
+            return false;
+        }
+        let current = self.context_tracks.swap_remove(self.context_index);
+        self.context_tracks.clear();
+        self.context_tracks.push(current);
+        self.context_index = 0;
+        self.reset_shuffle(0);
+        true
+    }
+
+    /// Removes one upcoming autoplay track without disturbing a currently playing autoplay track.
+    pub fn remove_autoplay(&mut self, index: usize) -> bool {
+        if index >= self.autoplay_tracks.len() || self.autoplay_current == Some(index) {
+            return false;
+        }
+        self.autoplay_tracks.remove(index);
+        if index < self.autoplay_next {
+            self.autoplay_next -= 1;
+        }
+        if let Some(cur) = self.autoplay_current.as_mut() {
+            if index < *cur {
+                *cur -= 1;
+            }
+        }
+        true
+    }
+
+    /// Clears all upcoming autoplay tracks beyond the current playback position.
+    pub fn clear_autoplay(&mut self) -> bool {
+        if self.autoplay_next >= self.autoplay_tracks.len() {
+            return false;
+        }
+        self.autoplay_tracks.truncate(self.autoplay_next);
+        true
+    }
+
     pub(crate) fn select_source(&mut self, source: UpcomingSource) -> Option<Track> {
         match source {
             UpcomingSource::UserQueue(i) => {

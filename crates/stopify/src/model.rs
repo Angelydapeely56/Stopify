@@ -673,6 +673,9 @@ pub struct Extras {
     pub reduce: bool,
     /// The library is folded to covers.
     pub compact: bool,
+    /// Auto-hide the left library sidebar and reveal it as an overlay when hovering the left edge.
+    #[serde(default)]
+    pub auto_hide_sidebar: bool,
     pub library_view: LibraryView,
     pub library_sort: LibrarySort,
     /// Width the listener gave the library. 0 is the usual one.
@@ -955,6 +958,10 @@ pub struct View {
     /// Where the resize edge of the right side panel was drawn, and how far it is dragged.
     pub inspector_edge: Rect,
     pub inspector_pull: f32,
+    /// Whether the auto-hidden left sidebar is currently revealed by pointer hover.
+    pub sidebar_hover_open: bool,
+    /// Timestamp when the pointer left the revealed hover sidebar (for brief hide grace delay).
+    pub sidebar_leave_at: Option<f64>,
     /// Lists and texts that were asked to show everything.
     pub opened: HashSet<String>,
     /// Home categories stay in place while the next one loads.
@@ -963,8 +970,8 @@ pub struct View {
     pub home_prev: Option<HomeData>,
     pub home_dir: f32,
     pub home_at: f64,
-    /// Glass that floats over the page: the player, the search field, and the playlist find bar.
-    pub floating: [Rect; 3],
+    /// Glass that floats over the page: the player, search, playlist find bar, and hover sidebar.
+    pub floating: [Rect; 4],
     /// How far the page is scrolled.
     pub page_scroll: f32,
     /// Horizontal shelf being dragged, and the momentum after letting go.
