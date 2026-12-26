@@ -264,6 +264,10 @@ struct Live {
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
+    /// Last observed DPI scale factor, used to preserve logical size across monitor DPI changes.
+    last_scale: f64,
+    /// Last observed monitor (position + physical size), used to clamp oversized windows when moving to a smaller monitor.
+    last_monitor: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
 }
 
 /// What outlives a destroyed window, so that images and glyphs are still there in the next one.
@@ -551,7 +555,9 @@ impl<A: App> Host<A> {
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
         self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
-        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None })
+        let last_scale = window.scale_factor();
+        let last_monitor = monitor_key(&window);
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None, last_scale, last_monitor })
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
@@ -592,7 +598,9 @@ impl<A: App> Host<A> {
                 p.config.width = 0;
                 self.app.host_window(window.clone());
                 let Parked { gpu, config, renderer } = p;
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None });
+                let last_scale = window.scale_factor();
+                let last_monitor = monitor_key(&window);
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None, last_scale, last_monitor });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -1078,7 +1086,60 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
             WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
+            WindowEvent::Resized(_) => {}
+            WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
+                if let Some(live) = &mut self.live {
+                    let old_scale = live.last_scale.max(0.25);
+                    let new_scale = scale_factor.max(0.25);
+                    live.last_scale = new_scale;
+                    let mon = monitor_key(&live.window);
+                    live.last_monitor = mon;
+                    let min_size = self.options.min_size;
+                    live.window.set_min_inner_size(Some(LogicalSize::new(min_size.0, min_size.1)));
+                    if !live.window.is_maximized() && live.window.fullscreen().is_none() {
+                        let cur = live.window.inner_size();
+                        if cur.width > 0 && cur.height > 0 {
+                            let target = fit_size_for_monitor(
+                                cur,
+                                old_scale,
+                                new_scale,
+                                mon.map(|(_, s)| s),
+                                min_size,
+                            );
+                            let _ = inner_size_writer.request_inner_size(target);
+                        }
+                    }
+                }
+            }
+            WindowEvent::Moved(_) => {
+                dirty = false;
+                if let Some(live) = &mut self.live {
+                    let mon = monitor_key(&live.window);
+                    if mon != live.last_monitor {
+                        live.last_monitor = mon;
+                        let new_scale = live.window.scale_factor().max(0.25);
+                        live.last_scale = new_scale;
+                        dirty = true;
+                        self.present = true;
+                        if let Some((_, area)) = mon
+                            && !live.window.is_maximized()
+                            && live.window.fullscreen().is_none()
+                        {
+                            let cur = live.window.inner_size();
+                            let fitted = fit_size_for_monitor(
+                                cur,
+                                new_scale,
+                                new_scale,
+                                Some(area),
+                                self.options.min_size,
+                            );
+                            if fitted != cur {
+                                let _ = live.window.request_inner_size(fitted);
+                            }
+                        }
+                    }
+                }
+            }
             WindowEvent::Occluded(false) | WindowEvent::ThemeChanged(_) => {}
             _ => dirty = false,
         }
@@ -1148,6 +1209,84 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             None => ControlFlow::Wait,
         });
     }
+}
+
+/// Stable identifier for the monitor currently holding `window`.
+fn monitor_key(window: &Window) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    let m = window.current_monitor()?;
+    // On Windows winit can panic when reading geometry of a monitor that was just unplugged.
+    if cfg!(windows) && m.refresh_rate_millihertz().is_none() {
+        return None;
+    }
+    Some((m.position(), m.size()))
+}
+
+/// Computes the physical window size when moving across DPI scales or onto a smaller monitor.
+/// Preserves the window's logical size across DPI changes and clamps it inside the destination
+/// monitor's usable work area so dragging from e.g. a 4K DSR screen to a 2K screen never explodes.
+fn fit_size_for_monitor(
+    size: PhysicalSize<u32>,
+    old_scale: f64,
+    new_scale: f64,
+    monitor_size: Option<PhysicalSize<u32>>,
+    min_logical: (f32, f32),
+) -> PhysicalSize<u32> {
+    let old_scale = old_scale.max(0.25);
+    let new_scale = new_scale.max(0.25);
+    let ratio = new_scale / old_scale;
+    let mut w = (size.width as f64 * ratio).round().max(1.0) as u32;
+    let mut h = (size.height as f64 * ratio).round().max(1.0) as u32;
+    let min_w = (min_logical.0 as f64 * new_scale).round().max(1.0) as u32;
+    let min_h = (min_logical.1 as f64 * new_scale).round().max(1.0) as u32;
+    w = w.max(min_w);
+    h = h.max(min_h);
+    if let Some(area) = monitor_size
+        && area.width > 0
+        && area.height > 0
+    {
+        let reserve = (96.0 * new_scale).round() as u32;
+        let max_w = area.width.saturating_sub(reserve / 4).max(1);
+        let max_h = area.height.saturating_sub(reserve).max(1);
+        w = w.min(max_w);
+        h = h.min(max_h);
+    }
+    PhysicalSize::new(w, h)
+}
+
+#[test]
+fn monitor_transition_preserves_logical_size_and_clamps_to_destination() {
+    let min = (760.0, 540.0);
+    // 4K DSR (200% scale, 2680x1688 physical = 1340x844 logical) -> 2K native (100% scale, 2560x1440)
+    let to_2k = fit_size_for_monitor(
+        PhysicalSize::new(2680, 1688),
+        2.0,
+        1.0,
+        Some(PhysicalSize::new(2560, 1440)),
+        min,
+    );
+    assert_eq!(to_2k, PhysicalSize::new(1340, 844));
+
+    // 4K DSR (100% scale, 2400x1600 physical) -> 2K native (125% scale, 2560x1440):
+    // Without clamping this would explode to 3000x2000; with clamping it fits inside 2560x1440.
+    let to_2k_scaled = fit_size_for_monitor(
+        PhysicalSize::new(2400, 1600),
+        1.0,
+        1.25,
+        Some(PhysicalSize::new(2560, 1440)),
+        min,
+    );
+    assert!(to_2k_scaled.width <= 2560 && to_2k_scaled.height <= 1440, "{to_2k_scaled:?}");
+    assert_eq!(to_2k_scaled, PhysicalSize::new(2530, 1320));
+
+    // 4K DSR (100% scale, 2800x1650 physical) -> 2K native (100% scale, 2560x1440): same DPI, smaller screen.
+    let same_dpi_smaller = fit_size_for_monitor(
+        PhysicalSize::new(2800, 1650),
+        1.0,
+        1.0,
+        Some(PhysicalSize::new(2560, 1440)),
+        min,
+    );
+    assert_eq!(same_dpi_smaller, PhysicalSize::new(2536, 1344));
 }
 
 /// Center the window on its monitor, smaller if it would not fit.

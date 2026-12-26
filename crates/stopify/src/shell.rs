@@ -10,6 +10,12 @@ const SHELF_MIN: f32 = 280.;
 /// Narrowest and widest widths for the right side panel (Lyrics / Queue / Details).
 pub const INSPECTOR_MIN: f32 = 280.;
 pub const INSPECTOR_MAX: f32 = 640.;
+/// Left-edge trigger zone (in points) that reveals the auto-hidden sidebar on hover.
+const HOVER_TRIGGER_X: f32 = 20.;
+/// Extra horizontal forgiveness outside the revealed sidebar before hiding it.
+const HOVER_KEEP_MARGIN: f32 = 18.;
+/// Brief grace delay (seconds) after the pointer leaves the hover sidebar before sliding shut.
+const HOVER_HIDE_DELAY: f64 = 0.20;
 /// The page next to the library keeps this, however far the edge between them is dragged.
 pub const PAGE_MIN: f32 = 420.;
 /// Between a panel and the page next to it, on top of the margin.
@@ -31,6 +37,41 @@ fn shelf_at(w: f32, room: f32) -> Option<f32> {
 pub fn inspector_at(w: f32, room: f32) -> f32 {
     let hi = room.min(INSPECTOR_MAX).max(INSPECTOR_MIN);
     w.clamp(INSPECTOR_MIN, hi)
+}
+
+/// Pure state transition for the hover-to-reveal sidebar.
+/// Returns `(next_open, next_leave_at, wake_in_secs)`.
+pub fn step_hover_sidebar(
+    currently_open: bool,
+    leave_at: Option<f64>,
+    pointer: Option<Vec2>,
+    top: f32,
+    bottom: f32,
+    open_right: f32,
+    force_open: bool,
+    hold_if_open: bool,
+    now: f64,
+) -> (bool, Option<f64>, Option<f64>) {
+    if force_open {
+        return (true, None, None);
+    }
+    let in_trigger = pointer.is_some_and(|p| p.x <= HOVER_TRIGGER_X && p.y >= top && p.y <= bottom);
+    if !currently_open {
+        return (in_trigger, None, None);
+    }
+    let in_keep = pointer.is_some_and(|p| {
+        p.x <= open_right + HOVER_KEEP_MARGIN && p.y >= top - 8. && p.y <= bottom + 8.
+    });
+    if in_keep || hold_if_open {
+        return (true, None, None);
+    }
+    let started = leave_at.unwrap_or(now);
+    let elapsed = (now - started).max(0.);
+    if elapsed >= HOVER_HIDE_DELAY {
+        (false, None, None)
+    } else {
+        (true, Some(started), Some((HOVER_HIDE_DELAY - elapsed).max(0.01)))
+    }
 }
 
 impl Desk {
@@ -82,6 +123,9 @@ impl Desk {
             self.v.expanded = false
         } else if self.v.library_search {
             self.search_library(ctx, false)
+        } else if self.v.sidebar_hover_open {
+            self.v.sidebar_hover_open = false;
+            self.v.sidebar_leave_at = None;
         }
         self.v.editing = false
     }
@@ -439,23 +483,40 @@ impl Desk {
         let whole_h = if whole < playback::COMPACT_BAR { 104. } else { 76. };
         let h = s.bottom() - top - gap - (whole_h + gap) * wide * (1. - expand);
         let w = lerp(self.library_width(room), RAIL, fold);
-        let shelf = rect(gap - (w + gap) * away, top, w, h);
+        let auto_hide = self.extra.auto_hide_sidebar && !(self.v.fullscreen && self.v.expanded);
+        let hover_t = if auto_hide {
+            self.update_hover_sidebar(ctx, top, top + h, gap + w)
+        } else {
+            self.v.sidebar_hover_open = false;
+            self.v.sidebar_leave_at = None;
+            1.
+        };
+        let shelf = if auto_hide {
+            rect(gap - (w + gap + 8.) * (1. - hover_t), top, w, h)
+        } else {
+            rect(gap - (w + gap) * away, top, w, h)
+        };
         let inspector = rect(s.right() - (side_w + gap) * pane, top, side_w, h);
-        let area = Rect { min: vec2(shelf.right() + gap, s.top()), max: vec2(inspector.left() - gap, s.bottom()) };
+        let left_bound = if auto_hide { gap } else { shelf.right() + gap };
+        let area = Rect { min: vec2(left_bound, s.top()), max: vec2(inspector.left() - gap, s.bottom()) };
         let page = area.shrink2(vec2(GUTTER, 0.));
 
-        if away < 0.999 {
-            Panel::new("library", shelf).padding(0.).corner(t.radius).show(ctx, |ui| {
-                ui.clip = ui.clip.intersect(shelf);
-                let opacity = ui.opacity;
-                ui.opacity = opacity * lang_alpha;
-                if fold > 0.5 { self.rail(ui, edge.is_none()) } else { self.shelf(ui) }
-                ui.opacity = opacity;
-            });
+        if !auto_hide {
+            if away < 0.999 {
+                Panel::new("library", shelf).padding(0.).corner(t.radius).show(ctx, |ui| {
+                    ui.clip = ui.clip.intersect(shelf);
+                    let opacity = ui.opacity;
+                    ui.opacity = opacity * lang_alpha;
+                    if fold > 0.5 { self.rail(ui, edge.is_none()) } else { self.shelf(ui) }
+                    ui.opacity = opacity;
+                });
+            } else {
+                self.dj_button(rect(-99., -99., 32., 32.))
+            }
+            self.library_edge(ctx, shelf, edge, room);
         } else {
-            self.dj_button(rect(-99., -99., 32., 32.))
+            self.library_edge(ctx, shelf, edge.filter(|_| hover_t > 0.98), room);
         }
-        self.library_edge(ctx, shelf, edge, room);
         let finder = expand < 0.5;
         let field = rect(page.center().x - page.width().min(560.) * 0.5, top, page.width().min(560.), 44.);
         let inset = if finder { field.bottom() + 16. } else { top + GUTTER };
@@ -478,9 +539,31 @@ impl Desk {
             if expand < 0.5 { bar } else { Rect::default() },
             if finder { field } else { Rect::default() },
             if list_find { list_find_rect } else { Rect::default() },
+            if auto_hide && hover_t > 0.05 { shelf } else { Rect::default() },
         ];
         self.content(ctx, page, (1. - expand * 2.).max(0.), (inset, bar_h + gap + 20.), (28., 72.), lang_alpha, lang_slide);
         self.v.page_targets = self.v.right_targets.len();
+        if auto_hide {
+            if hover_t > 0.005 {
+                let overlay_mat = Material { dark_range: (0.06, 0.22), ..ctx.theme.thick };
+                Panel::new("library", shelf)
+                    .padding(0.)
+                    .corner(t.radius)
+                    .material(overlay_mat)
+                    .order(Order::Bar)
+                    .presence(hover_t)
+                    .show(ctx, |ui| {
+                        ui.clip = ui.clip.intersect(shelf);
+                        let opacity = ui.opacity;
+                        ui.opacity = opacity * lang_alpha;
+                        if fold > 0.5 { self.rail(ui, edge.is_none()) } else { self.shelf(ui) }
+                        ui.opacity = opacity;
+                    });
+            } else {
+                self.dj_button(rect(-99., -99., 32., 32.));
+            }
+            self.draw_sidebar_peek(ctx, top, top + h, 1. - hover_t);
+        }
         if expand < 0.999 {
             // Denser than other glass: bright covers scroll right below the times.
             let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
@@ -568,6 +651,38 @@ impl Desk {
             ctx.cursor = rust_glass::context::Cursor::ResizeHorizontal;
         }
         r
+    }
+    /// Updates hover-to-reveal sidebar state and returns its `[0, 1]` slide animation value.
+    pub fn update_hover_sidebar(&mut self, ctx: &mut Context, top: f32, bottom: f32, open_right: f32) -> f32 {
+        let force_open = self.v.library_search || self.v.library_typing || ctx.popup_open(Self::sort_id());
+        let hold_if_open = self.v.menu.is_some() || ctx.input.down;
+        let (next_open, next_leave, wake_in) = step_hover_sidebar(
+            self.v.sidebar_hover_open,
+            self.v.sidebar_leave_at,
+            ctx.input.pointer,
+            top,
+            bottom,
+            open_right,
+            force_open,
+            hold_if_open,
+            ctx.time,
+        );
+        self.v.sidebar_hover_open = next_open;
+        self.v.sidebar_leave_at = next_leave;
+        if let Some(secs) = wake_in {
+            ctx.request_repaint_after(Duration::from_secs_f64(secs));
+        }
+        ctx.animate_bool(Id::new("library-hover"), next_open, SLIDE).clamp(0., 1.)
+    }
+    /// Draws a subtle left-edge indicator pill while the auto-hidden sidebar is tucked away.
+    pub fn draw_sidebar_peek(&self, ctx: &mut Context, top: f32, bottom: f32, hidden: f32) {
+        if hidden <= 0.05 {
+            return;
+        }
+        let layer = ctx.layer(Id::new("library-peek"), Order::Bar);
+        let mid_y = (top + bottom) * 0.5;
+        let pill = Rect::from_center_size(vec2(5.5, mid_y), vec2(3., 56.));
+        ctx.painter(layer, ctx.screen).fill(pill, Corner::Capsule, Color::white(0.24 * hidden));
     }
     /// The drag handle between the page and the right side panel.
     pub fn inspector_edge(&mut self, ctx: &mut Context, panel: Rect, r: Option<Response>, room: f32) {
@@ -1151,5 +1266,32 @@ mod tests {
         assert_eq!(inspector_at(900., 900.), INSPECTOR_MAX);
         assert_eq!(inspector_at(500., 420.), 420., "clamps to remaining room when window is tighter");
         assert_eq!(inspector_at(500., 200.), INSPECTOR_MIN, "never shrinks below minimum width");
+    }
+
+    #[test]
+    fn hover_sidebar_reveals_on_left_edge_and_hides_after_grace_delay() {
+        // Closed + pointer in middle -> stays closed
+        let (open, leave, _) = step_hover_sidebar(false, None, Some(vec2(500., 400.)), 40., 800., 300., false, false, 1.0);
+        assert!(!open && leave.is_none());
+
+        // Closed + pointer at left edge -> opens immediately
+        let (open, leave, _) = step_hover_sidebar(false, None, Some(vec2(8., 400.)), 40., 800., 300., false, false, 1.0);
+        assert!(open && leave.is_none());
+
+        // Open + pointer inside sidebar -> stays open with no leave timer
+        let (open, leave, _) = step_hover_sidebar(true, Some(1.0), Some(vec2(240., 400.)), 40., 800., 300., false, false, 1.1);
+        assert!(open && leave.is_none());
+
+        // Open + pointer leaves -> stays open during grace window, schedules wakeup
+        let (open, leave, wake) = step_hover_sidebar(true, None, Some(vec2(500., 400.)), 40., 800., 300., false, false, 2.0);
+        assert!(open && leave == Some(2.0) && wake.is_some());
+
+        // Open + pointer still away past grace delay -> closes
+        let (open, leave, wake) = step_hover_sidebar(true, Some(2.0), Some(vec2(500., 400.)), 40., 800., 300., false, false, 2.25);
+        assert!(!open && leave.is_none() && wake.is_none());
+
+        // Open + context menu active while pointer moves away -> stays pinned open
+        let (open, leave, _) = step_hover_sidebar(true, None, Some(vec2(500., 400.)), 40., 800., 300., false, true, 3.0);
+        assert!(open && leave.is_none());
     }
 }
